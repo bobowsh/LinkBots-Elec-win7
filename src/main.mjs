@@ -9,7 +9,7 @@ import { app, BrowserWindow, ipcMain, Menu, nativeTheme, session, shell } from '
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { writeConsole, writeError } from './console.mjs'
-import { HostProcess, hostEnvironment } from './host-process.mjs'
+import { HostProcess, hostEnvironment, redact } from './host-process.mjs'
 import { hostPort } from './host-port.mjs'
 import { resolveLocations, writeLocations } from './locations.mjs'
 import { hostLog } from './logs.mjs'
@@ -120,7 +120,8 @@ function createWindow() {
   })
   if (process.platform === 'win32') win.setMenuBarVisibility(false)
   win.once('ready-to-show', () => { win.show() })
-  win.webContents.on('did-finish-load', () => { writeConsole('stdout', `${APP_NAME}: loaded ${win.webContents.getURL()}\n`) })
+  // The loaded URL may carry the one-time launch token: it must not reach the console or the log.
+  win.webContents.on('did-finish-load', () => { writeConsole('stdout', `${APP_NAME}: loaded ${redact(win.webContents.getURL())}\n`) })
   win.on('closed', () => { if (mainWindow === win) mainWindow = undefined })
 
   // The window stays on the Host's origin; everything else is the user's browser. The boot page

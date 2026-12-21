@@ -16,6 +16,14 @@ if (-not $SkipVerify) { & (Join-Path $PSScriptRoot 'verify-runtime.ps1') -AppDir
 
 Push-Location (Join-Path $root 'installer')
 try {
+  # NSIS reads a Unicode script as UTF-8 only when it carries a BOM; an editor that saves it plain
+  # UTF-8 makes makensis fail with "Bad text encoding". Put the BOM back before compiling.
+  $nsi = Join-Path $root 'installer\LinkBots-Elec-win7.nsi'
+  $bytes = [IO.File]::ReadAllBytes($nsi)
+  if (-not ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) {
+    [IO.File]::WriteAllBytes($nsi, ([byte[]](0xEF, 0xBB, 0xBF)) + $bytes)
+    Write-Host 'added the UTF-8 BOM the NSIS script needs'
+  }
   & $Makensis 'LinkBots-Elec-win7.nsi'
   if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
 } finally {

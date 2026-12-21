@@ -1,4 +1,4 @@
-﻿; LinkBots-Elec-win7 installer: a per-user install, silent with /S, no dialogs in silent mode.
+; LinkBots-Elec-win7 installer: a per-user install, silent with /S, no dialogs in silent mode.
 ; The app tree (dist\stage\app) is the whole payload: engine, shell and the DSH Win7 runtime.
 Unicode true
 !include "MUI2.nsh"
@@ -27,6 +27,7 @@ VIAddVersionKey /LANG=2052 "ProductName" "${PRODUCT}"
 VIAddVersionKey /LANG=2052 "FileDescription" "LinkBots 的 Electron 版 Windows 7 桌面壳安装程序"
 VIAddVersionKey /LANG=2052 "FileVersion" "0.1.0"
 VIAddVersionKey /LANG=2052 "ProductVersion" "0.1.0"
+VIAddVersionKey /LANG=2052 "LegalCopyright" "bobowsh"
 
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_DIRECTORY
@@ -38,8 +39,6 @@ VIAddVersionKey /LANG=2052 "ProductVersion" "0.1.0"
 ; Silent mode (/S) shows no window and no dialog: failures surface as exit codes only.
 SilentInstall silent
 SilentUnInstall silent
-
-Var OldData
 
 Function .onInit
   ; An existing install is upgraded in place: keep its data folder untouched.
@@ -53,7 +52,8 @@ Section "Install"
   SetOutPath "$INSTDIR"
   ; A running copy would hold its executables open: stop it (and the Host it started) first.
   ; Matched by full path, never by image name: another LinkBots build may run from elsewhere.
-  nsExec::Exec '$SYSDIR\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like ''$INSTDIR\app\*'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"'
+  ; $$ is an escaped $ in NSIS, so PowerShell's $$_ reaches it unchanged.
+  nsExec::Exec '$SYSDIR\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -like ''$INSTDIR\app\*'' } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"'
   Pop $0
   Sleep 500
 
@@ -81,7 +81,7 @@ SectionEnd
 Section "Uninstall"
   ; End the shell and every process running out of this install (the Host is a node.exe under app\,
   ; the terminal tools are its children). Other LinkBots installs are matched by path, not by name.
-  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like ''$INSTDIR\app\*'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"'
+  nsExec::Exec '$SYSDIR\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -like ''$INSTDIR\app\*'' } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"'
   Pop $0
   Sleep 800
 
@@ -90,7 +90,9 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINST_KEY}"
   DeleteRegKey HKCU "Software\LinkBots-Elec-win7"
 
+  ; The DSH home lives beside app\ ( <install root>\data ), not under %APPDATA%: remove it, then the
+  ; rest. Leaving data behind would grow an uninstalled program's leftovers forever.
+  RMDir /r "$INSTDIR\data"
   RMDir /r "$INSTDIR\app"
-  RMDir /r "$APPDATA\LinkBots-Elec-win7"
   RMDir "$INSTDIR"
 SectionEnd

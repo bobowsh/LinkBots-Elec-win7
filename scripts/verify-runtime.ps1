@@ -6,7 +6,10 @@ param(
   [string]$AppDir = '',
   [string]$ExpectedNodeVersion = 'v24.22.3',
   [string]$ExpectedNodeSha256 = '5fb836bb4a8b09779a8d17ac529d256328ba1918ff00f00c6e28fe143a005d39',
-  [string]$ExpectedDshVersion = '0.3.0-rc.3'
+  [string]$ExpectedDshVersion = '0.3.0-rc.3',
+  # The dsh-win7 Win7 rebuild of Electron 44.2.0 (out\electron-v44.2.0-win32-x64.zip). Checking the
+  # hash, not just the version string, is what stops an ordinary Electron from slipping in.
+  [string]$ExpectedElectronZipSha256 = 'a833d08cc76303e44441f8a74bcb30fad432f919d9db7f6059c122b461615c3f'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -37,6 +40,9 @@ Check 'Electron is the Win7-patched 44.2.0 engine' {
 }
 Check 'the build records which engine zip it came from' {
   Test-Path -LiteralPath (Join-Path $AppDir 'build-info.json')
+}
+Check 'the engine came from the Win7-patched Electron zip' {
+  ([IO.File]::ReadAllText((Join-Path $AppDir 'build-info.json')) | ConvertFrom-Json).electronZipSha -eq $ExpectedElectronZipSha256
 }
 Check 'the shell code ships in resources\app' {
   (Test-Path -LiteralPath (Join-Path $AppDir 'resources\app\src\main.mjs')) -and

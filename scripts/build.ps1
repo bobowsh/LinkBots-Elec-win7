@@ -20,7 +20,18 @@ if (-not $OutDir) { $OutDir = Join-Path $root 'dist\stage\app' }
 if (-not (Test-Path -LiteralPath $ElectronZip)) { throw "missing Electron engine zip: $ElectronZip" }
 if (-not (Test-Path -LiteralPath $SevenZip)) { throw "missing 7-Zip: $SevenZip" }
 
-if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
+if (Test-Path -LiteralPath $OutDir) {
+  # Antivirus scanners and a leftover shell process can hold freshly written files; retry briefly
+  # instead of failing the build on a transient lock.
+  for ($attempt = 1; ; $attempt++) {
+    try { Remove-Item -LiteralPath $OutDir -Recurse -Force -ErrorAction Stop; break }
+    catch {
+      if ($attempt -ge 3) { throw "cannot clear $OutDir (a file is still in use): $($_.Exception.Message)" }
+      Write-Host "clearing $OutDir failed (attempt $attempt), retrying..."
+      Start-Sleep -Seconds 2
+    }
+  }
+}
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 # 1. the engine

@@ -8,7 +8,7 @@
   "main": "src/main.mjs",
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-isolation=none tests/shell.test.mjs tests/host-process.test.mjs tests/profile.test.mjs"
+    "test": "node --test --test-isolation=none --test-force-exit tests/shell.test.mjs tests/host-process.test.mjs tests/profile.test.mjs"
   },
   "engines": {
     "node": ">=20"

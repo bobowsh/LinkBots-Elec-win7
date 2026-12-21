@@ -2,11 +2,16 @@
 // lifetime. This is the same boot the Electron LinkBot does through its host.mjs / desktop-host,
 // except the launch URL is read from the CLI's stdout instead of an IPC channel, because the
 // runtime is a plain Node (LinkBots-win7 does the same from the .NET shell).
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { writeConsole, writeError } from './console.mjs'
 
 const STDERR_TAIL_CHARS = 8 * 1024
+
+// The longest unfinished line that is held back before it is written out in pieces. Output is
+// written line by line, so a chunk boundary inside the launch token can never leave half a token
+// unmasked; this cap only bounds memory for a line that never ends (progress output).
+const HOLD_CHARS = 8 * 1024
 
 /** `dsh web: http://127.0.0.1:<p>/?token=...` — the authenticated URL the web app prints once ready. */
 const URL_LINE = /dsh web:\s*(https?:\/\/\S+)/iu
@@ -115,6 +120,7 @@ export class HostProcess {
   #stopping = false
   #failed = false
   #output = ''
+  #held = { stdout: '', stderr: '' }
 
   /**
    * @param {{ node: string, cli: string, profile: string, port: number, cwd: string, env: NodeJS.ProcessEnv,
@@ -138,7 +144,7 @@ export class HostProcess {
       child.stderr.setEncoding('utf8')
       // The URL line can arrive split across chunks; a small line buffer keeps the match reliable.
       child.stdout.on('data', (chunk) => {
-        output('stdout', redact(chunk))
+        this.#emit('stdout', chunk, output)
         this.#output = (this.#output + chunk).slice(-STDERR_TAIL_CHARS)
         // Only complete lines are considered: the last piece may still be an unfinished URL.
         const parts = this.#output.split(/\r?\n/u)
@@ -153,12 +159,13 @@ export class HostProcess {
         }
       })
       child.stderr.on('data', (chunk) => {
-        output('stderr', redact(chunk))
+        this.#emit('stderr', chunk, output)
         this.#stderr = (this.#stderr + chunk).slice(-STDERR_TAIL_CHARS)
       })
       child.once('error', (error) => { this.#fail(error, reject) })
       this.#exit = new Promise((done) => {
         child.once('close', (code, signal) => {
+          this.#flush(output)
           this.#fail(new Error(withLogTail(hostStoppedMessage(code, signal), this.#stderr)), reject)
           done()
         })
@@ -171,29 +178,57 @@ export class HostProcess {
   get pid() { return this.#child?.pid ?? 0 }
 
   /**
-   * End the Host and its children (DSH spawns tools of its own, so the tree goes, not just the
-   * node.exe). `taskkill /T /F` is what the .NET shell does on Win7, where there is no process
-   * group to signal.
+   * Write the completed lines of one output chunk with the launch token hidden. The unfinished tail
+   * waits for the next chunk, so a token split across two writes is still redacted as a whole.
+   * @param {'stdout' | 'stderr'} stream
+   * @param {string} chunk
+   * @param {(stream: 'stdout' | 'stderr', text: string) => void} output
    */
-  async stop({ now = false } = {}) {
+  #emit(stream, chunk, output) {
+    this.#held[stream] += chunk
+    const parts = this.#held[stream].split(/\r?\n/u)
+    this.#held[stream] = parts.pop() ?? ''
+    for (const line of parts) output(stream, redact(`${line}\n`))
+    if (this.#held[stream].length > HOLD_CHARS) {
+      const overflow = this.#held[stream].length - HOLD_CHARS
+      const head = this.#held[stream].slice(0, overflow)
+      this.#held[stream] = this.#held[stream].slice(overflow)
+      const text = redact(head)
+      if (text !== '') output(stream, text)
+    }
+  }
+
+  /** Write whatever is still held back; called once the process is gone. */
+  #flush(output) {
+    for (const stream of /** @type {const} */ (['stdout', 'stderr'])) {
+      const text = redact(this.#held[stream])
+      this.#held[stream] = ''
+      if (text !== '') output(stream, text)
+    }
+  }
+
+  /**
+   * End the Host and its children: DSH spawns tools of its own (node, pwsh, python), and a plain
+   * kill leaves them behind. `taskkill /T /F` is what LinkBots-win7 does on Win7, where there is no
+   * process group to signal.
+   */
+  async stop() {
     const child = this.#child
     if (child === undefined) return
     this.#stopping = true
-    if (now) {
-      child.kill()
-    } else {
-      try { child.kill() } catch { /* already gone */ }
-      if (!await settlesWithin(this.#exit, 10_000)) void this.killTree(child.pid)
-    }
-    if (!await settlesWithin(this.#exit, 5_000)) void this.killTree(child.pid)
+    // The tree first, then the process the shell holds: a Host that is gone cannot spawn new tools.
+    this.#killTree(child.pid)
+    try { child.kill() } catch { /* already gone */ }
+    await settlesWithin(this.#exit, 5_000)
     this.#child = undefined
   }
 
   #killTree(pid) {
     if (typeof pid !== 'number' || pid <= 0) return
     try {
-      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-      killer.once('error', () => { /* no taskkill: the kill above is all we have */ })
+      // Synchronous on purpose: the shell is leaving, and a spawned killer that outlives the call
+      // would keep the main process alive (and could kill a recycled pid later).
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
     } catch (error) {
       writeError(error)
     }
