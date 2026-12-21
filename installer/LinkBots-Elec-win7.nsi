@@ -1,4 +1,4 @@
-; LinkBots-Elec-win7 installer: a per-user install, silent with /S, no dialogs in silent mode.
+﻿; LinkBots-Elec-win7 installer: a per-user install, silent with /S, no dialogs in silent mode.
 ; The app tree (dist\stage\app) is the whole payload: engine, shell and the DSH Win7 runtime.
 Unicode true
 !include "MUI2.nsh"
@@ -48,19 +48,31 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
+; The uninstaller starts with the script's default InstallDir, not with the folder this copy was
+; installed into (a /D install would then delete nothing). Take it from the registry the installer
+; wrote; the Uninstall section removes that key afterwards.
+Function un.onInit
+  ReadRegStr $0 HKCU "Software\LinkBots-Elec-win7" "InstallDir"
+  ${If} $0 != ""
+    StrCpy $INSTDIR $0
+  ${EndIf}
+FunctionEnd
+
 Section "Install"
   SetOutPath "$INSTDIR"
   ; A running copy would hold its executables open: stop it (and the Host it started) first.
-  ; Matched by full path inside a helper script, never by image name: another LinkBots build may run
-  ; from elsewhere.
-  File "/oname=$TEMP\LinkBots-stop-processes.ps1" "..\scripts\stop-install-processes.ps1"
-  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$TEMP\LinkBots-stop-processes.ps1" -InstallDir "$INSTDIR"'
+  ; The helper ships inside app\ and matches processes by full path, never by image name: another
+  ; LinkBots build may run from elsewhere. (A $TEMP copy is not used: File's /oname wants a file
+  ; name, not a path.)
+  SetOutPath "$INSTDIR\app"
+  File "..\scripts\stop-install-processes.ps1"
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\app\stop-install-processes.ps1" -InstallDir "$INSTDIR"'
   Pop $0
-  Delete "$TEMP\LinkBots-stop-processes.ps1"
   Sleep 500
 
   SetOutPath "$INSTDIR\app"
   File /r "..\dist\stage\app\*.*"
+  File "..\scripts\uninstall-cleanup.ps1"
 
   ; The DSH home is created on first start by the shell itself (src\profile.mjs): it writes the
   ; linkbot profile and seeds app\factory into it. One place, so a dev run and an install behave
@@ -83,10 +95,8 @@ SectionEnd
 Section "Uninstall"
   ; End the shell and every process running out of this install (the Host is a node.exe under app\,
   ; the terminal tools are its children). Other LinkBots installs are matched by path, not by name.
-  File "/oname=$TEMP\LinkBots-stop-processes.ps1" "..\scripts\stop-install-processes.ps1"
-  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$TEMP\LinkBots-stop-processes.ps1" -InstallDir "$INSTDIR"'
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\app\stop-install-processes.ps1" -InstallDir "$INSTDIR"'
   Pop $0
-  Delete "$TEMP\LinkBots-stop-processes.ps1"
   Sleep 800
 
   Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
@@ -98,10 +108,8 @@ Section "Uninstall"
   ; NSIS' own recursion gives up on the paths deeper than MAX_PATH inside node_modules (a silent
   ; uninstall then leaves every file behind), so the tree is removed by a helper script with the
   ; \\?\ prefix; the RMDir lines below are the fallback.
-  File "/oname=$TEMP\LinkBots-uninstall-cleanup.ps1" "..\scripts\uninstall-cleanup.ps1"
-  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$TEMP\LinkBots-uninstall-cleanup.ps1" -InstallDir "$INSTDIR"'
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\app\uninstall-cleanup.ps1" -InstallDir "$INSTDIR"'
   Pop $0
-  Delete "$TEMP\LinkBots-uninstall-cleanup.ps1"
   RMDir /r "$INSTDIR\data"
   RMDir /r "$INSTDIR\app"
   RMDir "$INSTDIR"
