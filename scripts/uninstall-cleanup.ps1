@@ -15,7 +15,9 @@ param(
 )
 $ErrorActionPreference = 'SilentlyContinue'
 
-if ([string]::IsNullOrWhiteSpace($InstallDir)) { exit 1 }
+# `[string]::IsNullOrWhiteSpace` is .NET 4.0; a stock Windows 7 SP1 only has .NET 3.5, so the null and
+# empty checks are spelled out here.
+if ($InstallDir -eq $null -or $InstallDir.Trim() -eq '') { exit 1 }
 $root = $InstallDir.TrimEnd('\')
 if (-not (Test-Path -LiteralPath $root)) { exit 0 }
 

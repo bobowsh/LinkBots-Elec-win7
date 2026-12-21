@@ -13,6 +13,16 @@ if (-not (Test-Path -LiteralPath $AppDir)) { throw "no staged app: $AppDir (run 
 if (-not (Test-Path -LiteralPath $Makensis)) { throw "missing NSIS: $Makensis" }
 
 if (-not $SkipVerify) { & (Join-Path $PSScriptRoot 'verify-runtime.ps1') -AppDir $AppDir }
+# The installer runs its helper scripts through the target's own PowerShell, which on Windows 7 SP1 is
+# 2.0 on .NET 3.5. A cmdlet that only exists later fails there and nowhere else, so it is gated here.
+# The gate exits non-zero only when a check failed; a machine without a PS 2.0 engine is a skip, not a
+# failure. A throw from the gate itself stops the build too.
+try {
+  & (Join-Path $PSScriptRoot 'verify-win7-scripts.ps1')
+} catch {
+  throw "the Win7 script gate could not run: $($_.Exception.Message)"
+}
+if ($LASTEXITCODE -ne 0) { throw "the Win7 script gate failed ($LASTEXITCODE)" }
 
 Push-Location (Join-Path $root 'installer')
 try {
