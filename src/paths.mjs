@@ -1,8 +1,9 @@
 // Where this install keeps its files and how it finds the DSH runtime it ships.
 //
 // The shell is self-contained: next to the exe there is `runtime\` (Win7-patched node.exe under
-// `primary-runtime\`, the DSH tree under `dsh-runtime\`, PowerShell 7 under `pwsh\`), `factory\`
-// (bundled plugins and skills, seeded into the DSH home by the installer) and `officecli\`.
+// `primary-runtime\`, the DSH tree under `dsh-runtime\`, PowerShell 7 under `pwsh\`) and `factory\`
+// (bundled plugins and skills, seeded into the DSH home on first start). The LibreOffice engine and
+// officecli are deliberately not shipped (DW-6).
 // Its own state lives beside the install ( `<install root>\data` ), mirroring LinkBots-win7.
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -72,9 +73,6 @@ export const primaryRuntimeDir = (appDir) => join(appDir, 'runtime', 'primary-ru
 
 /** The bundled PowerShell 7, prepended to PATH on Win7 as the Electron shell does. @param {string} appDir */
 export const pwshDir = (appDir) => join(appDir, 'runtime', 'pwsh')
-
-/** The bundled OfficeCLI tool. @param {string} appDir */
-export const officeCliDir = (appDir) => join(appDir, 'officecli')
 
 /**
  * The DSH home of this install: an env override, else the `data` folder beside `app` — an exe in

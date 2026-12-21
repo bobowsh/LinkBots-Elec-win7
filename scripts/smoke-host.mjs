@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HostProcess, hostEnvironment } from '../src/host-process.mjs'
-import { PROFILE_NAME, cliPath, findNodeExe, findRuntimeDir, officeCliDir, primaryRuntimeDir, pwshDir, runtimeCandidates } from '../src/paths.mjs'
+import { PROFILE_NAME, cliPath, findNodeExe, findRuntimeDir, primaryRuntimeDir, pwshDir, runtimeCandidates } from '../src/paths.mjs'
 import { ensureProfile } from '../src/profile.mjs'
 
 const appDir = process.argv[2] ?? join(import.meta.dirname, '..', 'dist', 'stage', 'app')
@@ -39,7 +39,6 @@ const host = new HostProcess({
     env: process.env,
     dataDir,
     primaryRuntime: primaryRuntimeDir(appDir),
-    officeCli: officeCliDir(appDir),
     pwsh: pwshDir(appDir),
     preWindows8: false,
   }),

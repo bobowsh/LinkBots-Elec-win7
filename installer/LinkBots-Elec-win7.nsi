@@ -51,10 +51,12 @@ FunctionEnd
 Section "Install"
   SetOutPath "$INSTDIR"
   ; A running copy would hold its executables open: stop it (and the Host it started) first.
-  ; Matched by full path, never by image name: another LinkBots build may run from elsewhere.
-  ; $$ is an escaped $ in NSIS, so PowerShell's $$_ reaches it unchanged.
-  nsExec::Exec '$SYSDIR\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -like ''$INSTDIR\app\*'' } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"'
+  ; Matched by full path inside a helper script, never by image name: another LinkBots build may run
+  ; from elsewhere.
+  File "/oname=$TEMP\LinkBots-stop-processes.ps1" "..\scripts\stop-install-processes.ps1"
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$TEMP\LinkBots-stop-processes.ps1" -InstallDir "$INSTDIR"'
   Pop $0
+  Delete "$TEMP\LinkBots-stop-processes.ps1"
   Sleep 500
 
   SetOutPath "$INSTDIR\app"
@@ -81,8 +83,10 @@ SectionEnd
 Section "Uninstall"
   ; End the shell and every process running out of this install (the Host is a node.exe under app\,
   ; the terminal tools are its children). Other LinkBots installs are matched by path, not by name.
-  nsExec::Exec '$SYSDIR\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -like ''$INSTDIR\app\*'' } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"'
+  File "/oname=$TEMP\LinkBots-stop-processes.ps1" "..\scripts\stop-install-processes.ps1"
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$TEMP\LinkBots-stop-processes.ps1" -InstallDir "$INSTDIR"'
   Pop $0
+  Delete "$TEMP\LinkBots-stop-processes.ps1"
   Sleep 800
 
   Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
@@ -90,8 +94,14 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINST_KEY}"
   DeleteRegKey HKCU "Software\LinkBots-Elec-win7"
 
-  ; The DSH home lives beside app\ ( <install root>\data ), not under %APPDATA%: remove it, then the
-  ; rest. Leaving data behind would grow an uninstalled program's leftovers forever.
+  ; The DSH home lives beside app\ ( <install root>\data ), not under %APPDATA%.
+  ; NSIS' own recursion gives up on the paths deeper than MAX_PATH inside node_modules (a silent
+  ; uninstall then leaves every file behind), so the tree is removed by a helper script with the
+  ; \\?\ prefix; the RMDir lines below are the fallback.
+  File "/oname=$TEMP\LinkBots-uninstall-cleanup.ps1" "..\scripts\uninstall-cleanup.ps1"
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$TEMP\LinkBots-uninstall-cleanup.ps1" -InstallDir "$INSTDIR"'
+  Pop $0
+  Delete "$TEMP\LinkBots-uninstall-cleanup.ps1"
   RMDir /r "$INSTDIR\data"
   RMDir /r "$INSTDIR\app"
   RMDir "$INSTDIR"

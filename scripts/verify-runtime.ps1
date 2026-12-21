@@ -68,8 +68,16 @@ Check 'the primary runtime carries Python and pnpm metadata' {
 Check 'PowerShell 7 is bundled for Win7' {
   Test-Path -LiteralPath (Join-Path $AppDir 'runtime\pwsh\pwsh.exe')
 }
-Check 'OfficeCLI is bundled' {
-  Test-Path -LiteralPath (Join-Path $AppDir 'officecli\runtime\officecli.exe')
+Check 'the LibreOffice engine is not shipped (DW-6)' {
+  $dshModules = Join-Path $AppDir 'runtime\dsh-runtime\node_modules\@deepseek-ai'
+  @('libreoffice-kit', 'libreoffice-kit-win32-x64', 'libreoffice-kit-wasm') |
+    ForEach-Object { Test-Path -LiteralPath (Join-Path $dshModules $_) } |
+    Where-Object { $_ -eq $true } |
+    Measure-Object | ForEach-Object { $_.Count -eq 0 }
+}
+Check 'officecli is not shipped (DW-6)' {
+  -not (Test-Path -LiteralPath (Join-Path $AppDir 'officecli')) -and
+    -not (Test-Path -LiteralPath (Join-Path $AppDir 'factory\skills\officecli'))
 }
 Check 'no debug symbols went along' {
   (Get-ChildItem -LiteralPath $AppDir -Recurse -Filter *.pdb -ErrorAction SilentlyContinue | Measure-Object).Count -eq 0

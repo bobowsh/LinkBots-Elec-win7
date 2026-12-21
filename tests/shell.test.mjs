@@ -72,13 +72,13 @@ test('the Host environment describes this install and drops the parent DSH/LinkB
     env,
     dataDir: 'D:\\LinkBots-Elec-win7\\data',
     primaryRuntime: 'D:\\LinkBots-Elec-win7\\app\\runtime\\primary-runtime',
-    officeCli: 'D:\\LinkBots-Elec-win7\\app\\officecli',
     pwsh: 'D:\\LinkBots-Elec-win7\\app\\runtime\\pwsh',
     preWindows8: true,
   })
   assert.equal(cleaned.DSH_HOME, 'D:\\LinkBots-Elec-win7\\data')
   assert.equal(cleaned.DSH_PRIMARY_RUNTIME, 'D:\\LinkBots-Elec-win7\\app\\runtime\\primary-runtime')
-  assert.equal(cleaned.OFFICECLI_BIN, join('D:\\LinkBots-Elec-win7\\app\\officecli', 'runtime', 'officecli.exe'))
+  // officecli is not shipped (DW-6), so the Host must not be pointed at a tool that is not there.
+  assert.equal(cleaned.OFFICECLI_BIN, undefined)
   assert.equal(cleaned.DSH_TELEMETRY_DISABLED, '1')
   assert.equal(cleaned.DSH_SESSION_ID, undefined)
   assert.equal(cleaned.LINKBOT_PORT, undefined)
@@ -86,8 +86,7 @@ test('the Host environment describes this install and drops the parent DSH/LinkB
   assert.equal(cleaned.GIT_CONFIG_VALUE_0, undefined)
   assert.equal(cleaned.KEEP_ME, 'yes')
   const pathParts = cleaned.PATH.split(';')
-  assert.equal(pathParts[0], join('D:\\LinkBots-Elec-win7\\app\\officecli', 'bin'))
-  assert.equal(pathParts[1], 'D:\\LinkBots-Elec-win7\\app\\runtime\\pwsh')
+  assert.equal(pathParts[0], 'D:\\LinkBots-Elec-win7\\app\\runtime\\pwsh')
   assert.equal(pathParts.at(-1), 'C:\\Windows\\system32')
   // The input environment is not mutated.
   assert.equal(env.DSH_HOME, 'C:\\parent\\data')
@@ -99,7 +98,6 @@ test('an explicit telemetry setting and no Win7 PATH prepend leave the rest alon
   assert.equal(cleaned.DSH_TELEMETRY_DISABLED, '0')
   assert.equal(cleaned.PATH, 'C:\\x')
   assert.equal(cleaned.DSH_PRIMARY_RUNTIME, undefined)
-  assert.equal(cleaned.OFFICECLI_BIN, undefined)
 })
 
 test('a runtime is recognised by the DSH package inside it', () => {

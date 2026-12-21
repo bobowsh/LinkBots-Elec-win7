@@ -22,7 +22,6 @@ import {
   findRuntimeDir,
   firstEnv,
   isPreWindows8,
-  officeCliDir,
   primaryRuntimeDir,
   pwshDir,
   runtimeCandidates,
@@ -196,8 +195,6 @@ async function startHost() {
   const port = await hostPort(join(userData, 'host-port.json'))
   const logFile = join(userData, 'logs', 'host.log')
   const preWindows8 = isPreWindows8(process.getSystemVersion())
-  // Only point the Host at tools that are really there: a missing OFFICECLI_BIN is worse than none.
-  const officeCli = officeCliDir(appDir)
   const pwsh = pwshDir(appDir)
   host = new HostProcess({
     node,
@@ -209,7 +206,6 @@ async function startHost() {
       env: process.env,
       dataDir,
       primaryRuntime: primaryRuntimeDir(appDir),
-      officeCli: existsSync(join(officeCli, 'runtime', 'officecli.exe')) ? officeCli : undefined,
       pwsh: existsSync(join(pwsh, 'pwsh.exe')) ? pwsh : undefined,
       preWindows8,
     }),
