@@ -3,7 +3,6 @@
 // except the launch URL is read from the CLI's stdout instead of an IPC channel, because the
 // runtime is a plain Node (LinkBots-win7 does the same from the .NET shell).
 import { spawn, spawnSync } from 'node:child_process'
-import { join } from 'node:path'
 import { writeConsole, writeError } from './console.mjs'
 
 const STDERR_TAIL_CHARS = 8 * 1024
@@ -62,10 +61,10 @@ const INHERITED_PREFIX = /^(?:DSH_|LINKBOT_)/iu
 
 /**
  * The environment of the Host process.
- * @param {{ env: NodeJS.ProcessEnv, dataDir: string, primaryRuntime?: string, officeCli?: string, pwsh?: string, preWindows8?: boolean }} options
+ * @param {{ env: NodeJS.ProcessEnv, dataDir: string, primaryRuntime?: string, pwsh?: string, preWindows8?: boolean }} options
  * @returns {NodeJS.ProcessEnv}
  */
-export function hostEnvironment({ env, dataDir, primaryRuntime, officeCli, pwsh, preWindows8 = false }) {
+export function hostEnvironment({ env, dataDir, primaryRuntime, pwsh, preWindows8 = false }) {
   const telemetry = env.DSH_TELEMETRY_DISABLED
   const cleaned = scrubGitConfigEnv(Object.fromEntries(
     Object.entries(env).filter(([key]) => !INHERITED_PREFIX.test(key)),
@@ -74,10 +73,6 @@ export function hostEnvironment({ env, dataDir, primaryRuntime, officeCli, pwsh,
   cleaned.DSH_TELEMETRY_DISABLED = telemetry === undefined || telemetry === '' ? '1' : telemetry
   if (primaryRuntime !== undefined && primaryRuntime !== '') cleaned.DSH_PRIMARY_RUNTIME = primaryRuntime
   const prepend = []
-  if (officeCli !== undefined && officeCli !== '') {
-    cleaned.OFFICECLI_BIN = join(officeCli, 'runtime', 'officecli.exe')
-    prepend.push(join(officeCli, 'bin'))
-  }
   if (preWindows8 && pwsh !== undefined && pwsh !== '') prepend.push(pwsh)
   if (prepend.length > 0) {
     const old = cleaned.PATH

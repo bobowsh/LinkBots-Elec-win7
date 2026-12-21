@@ -1,0 +1,27 @@
+# Stops every process running out of this install (the shell and the DSH Host's node/pwsh/python
+# children), so an upgrade or an uninstall can replace or delete the files.
+#
+# Matching by full path, never by image name: another LinkBots build may run from elsewhere, and
+# killing "LinkBots.exe" by name would take that one down too.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File stop-install-processes.ps1 -InstallDir D:\Apps\LinkBots-Elec-win7
+param(
+  [Parameter(Mandatory = $true)]
+  [string]$InstallDir
+)
+$ErrorActionPreference = 'SilentlyContinue'
+
+if ([string]::IsNullOrWhiteSpace($InstallDir)) { exit 1 }
+$root = $InstallDir.TrimEnd('\')
+if (-not (Test-Path -LiteralPath $root)) { exit 0 }
+
+$prefix = "$root\app\"
+$processes = Get-CimInstance Win32_Process | Where-Object {
+  $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+}
+foreach ($process in $processes) {
+  Stop-Process -Id $process.ProcessId -Force
+}
+# Give Windows a moment to release the file handles.
+Start-Sleep -Milliseconds 700
+exit 0
