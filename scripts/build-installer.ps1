@@ -1,0 +1,45 @@
+# Build the installer from the staged app: runs verify-runtime first, then NSIS.
+# Silent install and uninstall are the supported paths (/S), so the package itself carries no
+# dialog logic that would block an unattended run.
+param(
+  [string]$AppDir = '',
+  [string]$Makensis = 'C:\Program Files (x86)\NSIS\makensis.exe',
+  [switch]$SkipVerify
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+if (-not $AppDir) { $AppDir = Join-Path $root 'dist\stage\app' }
+if (-not (Test-Path -LiteralPath $AppDir)) { throw "no staged app: $AppDir (run scripts\build.ps1 and scripts\build-runtime.ps1)" }
+if (-not (Test-Path -LiteralPath $Makensis)) { throw "missing NSIS: $Makensis" }
+
+if (-not $SkipVerify) { & (Join-Path $PSScriptRoot 'verify-runtime.ps1') -AppDir $AppDir }
+
+Push-Location (Join-Path $root 'installer')
+try {
+  & $Makensis 'LinkBots-Elec-win7.nsi'
+  if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
+} finally {
+  Pop-Location
+}
+
+$setup = Join-Path $root 'dist\LinkBots-Setup.exe'
+if (-not (Test-Path -LiteralPath $setup)) { throw "the installer was not produced: $setup" }
+$hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+$size = (Get-Item -LiteralPath $setup).Length
+
+# The debug symbols never ship; check the payload, not just the intent.
+$pdb = Get-ChildItem -LiteralPath $AppDir -Recurse -Filter *.pdb -ErrorAction SilentlyContinue
+if ($pdb) { throw "the payload carries .pdb files: $($pdb[0].FullName)" }
+
+$info = [ordered]@{
+  product  = 'LinkBots-Elec-win7'
+  setup    = 'LinkBots-Setup.exe'
+  bytes    = $size
+  sha256   = $hash
+  builtAt  = (Get-Date).ToString('o')
+} | ConvertTo-Json
+[IO.File]::WriteAllText((Join-Path $root 'dist\build-info.json'), "$info`n", (New-Object System.Text.UTF8Encoding($false)))
+
+Write-Host "installer: $setup"
+Write-Host "size: $size B"
+Write-Host "sha256: $hash"

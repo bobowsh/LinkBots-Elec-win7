@@ -1,0 +1,16 @@
+{
+  "name": "linkbots-elec-win7",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LinkBots 的 Electron 版 Windows 7 桌面壳：Electron 44.2.0 Win7 补丁引擎 + DSH 0.3.0 Win7 补丁运行时",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test --test-isolation=none tests/shell.test.mjs tests/host-process.test.mjs tests/profile.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
