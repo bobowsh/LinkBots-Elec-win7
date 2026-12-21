@@ -13,6 +13,10 @@ if (-not (Test-Path -LiteralPath $AppDir)) { throw "no staged app: $AppDir (run 
 if (-not (Test-Path -LiteralPath $Makensis)) { throw "missing NSIS: $Makensis" }
 
 if (-not $SkipVerify) { & (Join-Path $PSScriptRoot 'verify-runtime.ps1') -AppDir $AppDir }
+# The installer runs its helper scripts through the target's own PowerShell, which on Windows 7 SP1 is
+# 2.0 on .NET 3.5. A cmdlet that only exists later fails there and nowhere else, so it is gated here.
+& (Join-Path $PSScriptRoot 'verify-win7-scripts.ps1')
+if ($LASTEXITCODE -ne 0) { throw "the Win7 script gate failed ($LASTEXITCODE)" }
 
 Push-Location (Join-Path $root 'installer')
 try {
