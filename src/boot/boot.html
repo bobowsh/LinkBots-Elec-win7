@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+  <title>LinkBots</title>
+  <link rel="stylesheet" href="boot.css">
+</head>
+<body>
+  <main class="boot">
+    <div class="mark" aria-hidden="true">LB</div>
+    <h1>LinkBots</h1>
+    <p id="status" class="status" role="status">正在启动…</p>
+    <div id="bar" class="bar" role="progressbar" aria-label="启动进度"><span></span></div>
+    <section id="error" class="error" hidden>
+      <h2>启动失败</h2>
+      <pre id="error-text"></pre>
+      <div class="actions">
+        <button id="retry" type="button">重试</button>
+        <button id="logs" type="button" class="ghost">打开日志目录</button>
+        <button id="data" type="button" class="ghost">打开数据目录</button>
+      </div>
+    </section>
+  </main>
+  <script src="boot.js"></script>
+</body>
+</html>

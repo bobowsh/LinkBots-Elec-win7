@@ -50,15 +50,56 @@ Electron 主进程 (src/main.mjs)
 
 ## 构建
 
-壳代码落地后本节会补全为实际可执行的步骤，计划沿用 LinkBots-win7 的三段式：
+需要：Windows、7-Zip（`7z.exe`）、NSIS 3（`makensis.exe`）、本机已有的 Win7 Electron 引擎 zip 与
+dsh-win7 运行时（默认路径见脚本参数）。
 
 ```powershell
-# 1) 组装运行时（dsh-win7 0.3.0-rc.3 补丁运行时 + factory + officecli）
-powershell -ExecutionPolicy Bypass -File scripts\build-runtime.ps1 ...
-# 2) 组装 Electron 壳并校验（verify-runtime 逐项核对）
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-# 3) 打静默安装包（NSIS /S，不含 pdb）
+# 1) 壳：Electron 44.2.0 Win7 补丁引擎 + 本仓库壳代码 -> dist\stage\app
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 `
+  -ElectronZip E:\dsbot-work\dsh-win7-git\out\electron-v44.2.0-win32-x64.zip
+
+# 2) 运行时：DSH 0.3.0-rc.3 Win7 补丁运行时 + officecli + factory，并逐项校验
+powershell -ExecutionPolicy Bypass -File scripts\build-runtime.ps1 `
+  -RuntimeSource E:\dsbot-work\LinkBots-win7\dist\stage\app
+
+# 3) 安装包：verify-runtime 通过后由 NSIS 出包，并核对 payload 不含 pdb
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+
+# 4) 测试
+npm test        # 或 node --test --test-isolation=none tests/shell.test.mjs tests/host-process.test.mjs
+```
+
+`build.ps1` 会清空 `dist\stage\app`，所以顺序是「先壳、再运行时、最后安装包」；只想重出安装包时从第 3 步开始。
+
+## 目录
+
+| 路径 | 作用 |
+| --- | --- |
+| `src\main.mjs` | 主进程：单实例、窗口、菜单、导航限制、Host 生命周期 |
+| `src\host-process.mjs` | 用运行时里的 Win7 `node.exe` 启动 DSH CLI，读 stdout 拿 launch URL，退出时结束进程树 |
+| `src\host-port.mjs` | 固定回环端口（保住页面 localStorage） |
+| `src\locations.mjs` / `src\paths.mjs` | DSH home、工作区、运行时与 node 的位置 |
+| `src\logs.mjs` | Host 输出写 `logs\host.log`，超过 8 MB 轮转一次 |
+| `src\preload.cjs` | `dshDesktop` 标记、启动页桥、无边框标题栏与主题上报 |
+| `src\boot\` | 启动页（进度与失败原因） |
+| `scripts\` | 构建、运行时装配、校验、出安装包 |
+| `installer\LinkBots-Elec-win7.nsi` | 静默安装/卸载的 NSIS 脚本 |
+| `tests\` | 单元测试（`node --test`） |
+
+安装后的布局（`<安装根>` 默认为 `%LOCALAPPDATA%\LinkBots-Elec-win7`）：
+
+```
+<安装根>\
+  app\                     壳与运行时
+    LinkBots.exe            Electron 44.2.0（Win7 补丁引擎）；程序名是 LinkBots，安装目录与仓库名带 Elec-win7 只是为了让两套 LinkBots 能并存
+    resources\app\         本仓库的壳代码（不打包 asar，便于现场排查）
+    runtime\
+      dsh-runtime\         DSH 0.3.0-rc.3（含 Win7 补丁原生模块）
+      primary-runtime\     Win7 补丁 node.exe 24.22.3 + Python + pnpm
+      pwsh\                PowerShell 7.2.24（Win7 上补进 PATH）
+    officecli\             随包 OfficeCLI
+    factory\               出厂插件与技能（安装时播种到 data\）
+  data\                    DSH home（首次启动/安装时创建）
 ```
 
 ## 安装 / 卸载
@@ -66,14 +107,15 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 安装与卸载一律静默、不弹窗：
 
 ```
-LinkBots-Elec-win7-Setup.exe /S              # 静默安装
-LinkBots-Elec-win7-Setup.exe /S /D=C:\Apps\LinkBots-Elec-win7
+LinkBots-Setup.exe /S              # 静默安装
+LinkBots-Setup.exe /S /D=C:\Apps\LinkBots-Elec-win7
 "%LOCALAPPDATA%\LinkBots-Elec-win7\app\uninstall.exe" /S   # 静默卸载
 ```
 
 ## 已知限制
 
 - Electron 44.2.0 是社区补丁版，不是官方构建：安全更新跟随上游 Chromium 与社区补丁进度，不随官方 Electron 自动更新。
+- **`LinkBots.exe` 的产品信息仍是引擎自带的「DeepSeek Harness / 0.3.0-rc.3」**：引擎 zip 由 dsh-win7 用 rcedit 改过，本机这份 rcedit 对该 exe 报 `Unable to commit changes`（连 7z.exe 也一样，属环境限制），`scripts\build.ps1` 只告警不中断。换到能写回资源的工具后即可修好。
 - 安装包未签名，Win7 首次运行会提示「无法验证发行者」，需要点「运行」。
 - Win7 虚拟机通常没有 GPU 加速（缺 `KB2670838` 或没有 3D 驱动），界面走软件渲染，功能不受影响。
 - DSH 前端若用到 109 之后的新 Web API，本壳所在的 Chromium 152 已原生支持；LinkBots-win7 里那套 109 polyfill 在注入时会自动跳过。

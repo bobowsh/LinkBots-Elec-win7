@@ -1,0 +1,368 @@
+// LinkBots-Elec-win7's shell: it runs the DSH Host as a child process and shows DSH's own web
+// interface in the window. There is no interface of its own beyond the boot page.
+//
+// Differences from the Windows 10+ Electron shell (LinkBot) are deliberate:
+//  - the Host is the bundled Win7-patched node.exe running the DSH CLI, not Electron in Node mode;
+//  - the launch URL is read from the CLI's stdout, not an IPC channel;
+//  - user data stays beside the executable, where an unsigned app can always write on Win7.
+import { app, BrowserWindow, ipcMain, Menu, nativeTheme, session, shell } from 'electron'
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { writeConsole, writeError } from './console.mjs'
+import { HostProcess, hostEnvironment, redact } from './host-process.mjs'
+import { hostPort } from './host-port.mjs'
+import { resolveLocations, writeLocations } from './locations.mjs'
+import { hostLog } from './logs.mjs'
+import { ensureProfile } from './profile.mjs'
+import {
+  PROFILE_NAME,
+  SOURCE_DIR,
+  cliPath,
+  findNodeExe,
+  findRuntimeDir,
+  firstEnv,
+  isPreWindows8,
+  officeCliDir,
+  primaryRuntimeDir,
+  pwshDir,
+  runtimeCandidates,
+} from './paths.mjs'
+
+// The program is LinkBots. The repository, the install folder and the package id carry the build's
+// own name so this shell can sit beside another LinkBots install.
+const APP_NAME = 'LinkBots'
+
+// Chromium's sandbox cannot initialise on some hosts (the process exits with STATUS_BREAKPOINT
+// 0x80000003 before any app JS runs), and Windows 7 has no job object / AppContainer support that
+// modern Chromium relies on. Electron reads this switch only from the real command line, so a plain
+// double-click of the exe cannot provide it from JS: when packaged, relaunch once with --no-sandbox.
+if (app.isPackaged) {
+  try {
+    appendFileSync(join(dirname(process.execPath), 'startup.log'), `${new Date().toISOString()} argv=${JSON.stringify(process.argv)}\n`)
+  } catch { /* best effort */ }
+}
+
+if (app.isPackaged && !app.commandLine.hasSwitch('no-sandbox')) {
+  app.relaunch({ args: ['--no-sandbox', ...process.argv.slice(1)] })
+  app.exit(0)
+}
+
+// Keep user data beside the executable, as LinkBots-win7 does. On hosts whose security software
+// blocks an unsigned app from writing under %APPDATA%, Electron's single-instance lock / cache /
+// crashpad setup there fails (0x5 / crashpad "not connected") and the app exits with no window.
+if (app.isPackaged) app.setPath('userData', join(dirname(process.execPath), 'userdata'))
+
+app.commandLine.appendSwitch('no-sandbox')
+
+/** The folder that holds the exe and the shipped `runtime\`: the install's `app\` folder. */
+const appDir = app.isPackaged ? dirname(process.execPath) : join(SOURCE_DIR, '..')
+
+const bootPage = join(SOURCE_DIR, 'boot', 'boot.html')
+
+// The window is frameless and the system caption buttons (minimize/maximize/close) are drawn over
+// the DSH page's own caption row, exactly as the DSH desktop apps do it. The row height must match
+// the `--dsh-windows-titlebar-height` CSS variable the preload sets.
+const WINDOWS_TITLEBAR_HEIGHT = 40
+
+/** The Windows caption overlay: transparent (the page shows through) with themed button symbols. */
+function titleBarOverlay(isDark) {
+  return { color: '#00000000', symbolColor: isDark ? '#f3f4f6' : '#202124', height: WINDOWS_TITLEBAR_HEIGHT }
+}
+
+/** @type {BrowserWindow | undefined} */
+let mainWindow
+/** @type {HostProcess | undefined} */
+let host
+/** The Host's loopback origin once it is ready. */
+let origin
+/** The one-time launch URL that trades its token for the session cookie. */
+let launchUrl
+let tokenSpent = false
+/** Whether the window has carried the launch URL, so later loads use the plain address. */
+let hostReady = false
+/** The start in progress, so a second request waits for it instead of starting a second Host. */
+let starting
+
+const status = (text) => {
+  if (mainWindow !== undefined && !mainWindow.isDestroyed()) mainWindow.webContents.send('boot-status', { text })
+}
+
+const showError = (error) => {
+  const message = error instanceof Error ? error.message : String(error)
+  writeError(error)
+  if (mainWindow !== undefined && !mainWindow.isDestroyed()) mainWindow.webContents.send('boot-status', { error: message })
+}
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 900,
+    minHeight: 600,
+    show: false,
+    title: APP_NAME,
+    backgroundColor: '#0f1115',
+    // Drop the native title bar on Windows; the system places the caption buttons in a transparent
+    // overlay row on top of the page, so nothing of the window frame is drawn.
+    ...(process.platform === 'win32'
+      ? {
+          titleBarStyle: 'hidden',
+          titleBarOverlay: titleBarOverlay(nativeTheme.shouldUseDarkColors),
+          autoHideMenuBar: true,
+        }
+      : {}),
+    webPreferences: {
+      preload: join(SOURCE_DIR, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+  if (process.platform === 'win32') win.setMenuBarVisibility(false)
+  win.once('ready-to-show', () => { win.show() })
+  // The loaded URL may carry the one-time launch token: it must not reach the console or the log.
+  win.webContents.on('did-finish-load', () => { writeConsole('stdout', `${APP_NAME}: loaded ${redact(win.webContents.getURL())}\n`) })
+  win.on('closed', () => { if (mainWindow === win) mainWindow = undefined })
+
+  // The window stays on the Host's origin; everything else is the user's browser. The boot page
+  // (a file:// URL) is only reachable while no Host is running.
+  win.webContents.on('will-navigate', (event, url) => {
+    const own = origin === undefined ? url.startsWith('file://') : URL.canParse(url) && new URL(url).origin === origin
+    if (own) return
+    event.preventDefault()
+    if (URL.canParse(url) && /^https?:$/u.test(new URL(url).protocol)) void shell.openExternal(url)
+  })
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (origin !== undefined && URL.canParse(url) && new URL(url).origin === origin) return { action: 'allow' }
+    if (URL.canParse(url) && /^https?:$/u.test(new URL(url).protocol)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  return win
+}
+
+// The window talks to the Host that runs. The first load trades the launch URL for the Host's
+// cookie; later ones use the plain address, which that cookie carries.
+async function connect(win) {
+  if (origin === undefined) return
+  if (hostReady) { await win.loadURL(`${origin}/`); return }
+  if (await hostCookie()) {
+    hostReady = true
+    await win.loadURL(`${origin}/`)
+    return
+  }
+  if (launchUrl !== undefined && !tokenSpent) {
+    tokenSpent = true
+    await win.loadURL(launchUrl)
+    hostReady = true
+    return
+  }
+  await win.loadURL(`${origin}/`)
+}
+
+async function hostCookie() {
+  if (origin === undefined) return false
+  try {
+    const cookies = await session.defaultSession.cookies.get({ url: `${origin}/` })
+    return cookies.length > 0
+  } catch (error) {
+    writeError(error)
+    return false
+  }
+}
+
+/** The runtime this install ships, or a message naming what is missing. */
+function resolveRuntime() {
+  const runtimeDir = findRuntimeDir(runtimeCandidates(appDir))
+  const node = firstEnv(process.env, 'LINKBOTS_WIN7_NODE', 'LINKBOTS_ELEC_WIN7_NODE') ?? findNodeExe(appDir)
+  if (runtimeDir === undefined) throw new Error(`${APP_NAME}: 找不到 DSH 运行时（应位于 ${join(appDir, 'runtime', 'dsh-runtime')}）`)
+  if (node === undefined) throw new Error(`${APP_NAME}: 找不到 node.exe（应位于 ${join(appDir, 'runtime', 'primary-runtime', 'dependencies', 'node', 'bin', 'node.exe')}）`)
+  return { runtimeDir, node, cli: cliPath(runtimeDir) }
+}
+
+async function startHost() {
+  const userData = app.getPath('userData')
+  const locationsFile = join(userData, 'locations.json')
+  const { dataDir, workspace } = resolveLocations({ file: locationsFile, appDir, userData, env: process.env })
+  mkdirSync(dataDir, { recursive: true })
+  mkdirSync(workspace, { recursive: true })
+  writeLocations(locationsFile, { dataDir, workspace })
+  // A fresh DSH home has no `linkbot` profile: DSH only creates one from a CLI command, and boot
+  // would stop with "profile linkbot does not exist". This also seeds the bundled plugins/skills.
+  status('正在准备 DSH 配置…')
+  ensureProfile({ dataDir, factoryDir: existsSync(join(appDir, 'factory')) ? join(appDir, 'factory') : undefined })
+
+  status('正在启动 DSH…')
+  const { node, cli } = resolveRuntime()
+  const port = await hostPort(join(userData, 'host-port.json'))
+  const logFile = join(userData, 'logs', 'host.log')
+  const preWindows8 = isPreWindows8(process.getSystemVersion())
+  // Only point the Host at tools that are really there: a missing OFFICECLI_BIN is worse than none.
+  const officeCli = officeCliDir(appDir)
+  const pwsh = pwshDir(appDir)
+  host = new HostProcess({
+    node,
+    cli,
+    profile: PROFILE_NAME,
+    port,
+    cwd: workspace,
+    env: hostEnvironment({
+      env: process.env,
+      dataDir,
+      primaryRuntime: primaryRuntimeDir(appDir),
+      officeCli: existsSync(join(officeCli, 'runtime', 'officecli.exe')) ? officeCli : undefined,
+      pwsh: existsSync(join(pwsh, 'pwsh.exe')) ? pwsh : undefined,
+      preWindows8,
+    }),
+    onFailure: showError,
+    output: hostLog(logFile),
+  })
+  const { url } = await host.start()
+  origin = new URL(url).origin
+  launchUrl = url
+  tokenSpent = false
+  hostReady = false
+}
+
+async function start() {
+  if (starting !== undefined) return starting
+  starting = (async () => {
+    try {
+      await startHost()
+      if (mainWindow !== undefined && !mainWindow.isDestroyed()) await connect(mainWindow)
+    } catch (error) {
+      showError(error)
+    } finally {
+      starting = undefined
+    }
+  })()
+  return starting
+}
+
+async function restart() {
+  await host?.stop()
+  host = undefined
+  origin = undefined
+  launchUrl = undefined
+  tokenSpent = false
+  hostReady = false
+  if (mainWindow !== undefined && !mainWindow.isDestroyed()) await mainWindow.loadFile(bootPage)
+  await start()
+}
+
+function buildMenu() {
+  const template = [
+    {
+      label: '文件',
+      submenu: [
+        { label: '重新启动 DSH', click: () => { void restart() } },
+        { type: 'separator' },
+        { label: '打开数据目录', click: () => { void shell.openPath(join(app.getPath('userData'), 'data')) } },
+        { label: '打开日志目录', click: () => { void shell.openPath(join(app.getPath('userData'), 'logs')) } },
+        { type: 'separator' },
+        { role: 'quit', label: '退出' },
+      ],
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { role: 'undo', label: '撤销' },
+        { role: 'redo', label: '重做' },
+        { type: 'separator' },
+        { role: 'cut', label: '剪切' },
+        { role: 'copy', label: '复制' },
+        { role: 'paste', label: '粘贴' },
+        { role: 'selectAll', label: '全选' },
+      ],
+    },
+    {
+      label: '视图',
+      submenu: [
+        { role: 'reload', label: '重新加载' },
+        { role: 'toggleDevTools', label: '开发者工具' },
+        { type: 'separator' },
+        { role: 'resetZoom', label: '实际大小' },
+        { role: 'zoomIn', label: '放大' },
+        { role: 'zoomOut', label: '缩小' },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: '全屏' },
+      ],
+    },
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+// The single-instance lock lives inside the user-data directory. On some hosts (security software
+// that blocks unsigned programs from writing under %APPDATA%) that directory can't be written at
+// all, so requestSingleInstanceLock() returns false and the app would otherwise quit silently with
+// no window. Only treat "false" as a real second instance when the user-data dir is writable.
+function userDataWritable() {
+  try {
+    const dir = app.getPath('userData')
+    mkdirSync(dir, { recursive: true })
+    const probe = join(dir, `.${APP_NAME}-write-test`)
+    writeFileSync(probe, 'x')
+    rmSync(probe, { force: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock && userDataWritable()) {
+  app.quit()
+} else {
+  if (!gotSingleInstanceLock) {
+    writeError(new Error(`${APP_NAME}: 用户数据目录不可写（可能被安全软件拦截），单实例锁不可用，继续启动。`))
+  }
+  app.on('second-instance', () => {
+    if (mainWindow === undefined || mainWindow.isDestroyed()) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+  })
+
+  app.whenReady().then(async () => {
+    buildMenu()
+    ipcMain.handle('boot-retry', () => restart())
+    ipcMain.handle('open-path', (_event, what) => {
+      const target = what === 'logs' ? join(app.getPath('userData'), 'logs') : join(app.getPath('userData'), 'data')
+      return shell.openPath(target)
+    })
+    // The DSH page tells us whether it currently renders light or dark, so the Windows caption
+    // buttons (drawn over the page) keep a readable symbol colour.
+    ipcMain.handle('titlebar:set-theme', (event, isDark) => {
+      if (process.platform !== 'win32') return
+      if (
+        mainWindow === undefined
+        || mainWindow.isDestroyed()
+        || event.sender !== mainWindow.webContents
+        || event.senderFrame !== mainWindow.webContents.mainFrame
+      ) return
+      mainWindow.setTitleBarOverlay(titleBarOverlay(isDark === true))
+    })
+
+    mainWindow = createWindow()
+    await mainWindow.loadFile(bootPage)
+    await start()
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length > 0) return
+      mainWindow = createWindow()
+      void (async () => {
+        await mainWindow.loadFile(bootPage)
+        await connect(mainWindow)
+      })()
+    })
+  })
+
+  app.on('window-all-closed', () => { app.quit() })
+  // The Host keeps DSH's data open: it is asked to shut down before the app leaves.
+  let quitting = false
+  app.on('before-quit', (event) => {
+    if (quitting) return
+    if (host === undefined) return
+    event.preventDefault()
+    quitting = true
+    void host.stop().finally(() => { app.exit(0) })
+  })
+}
