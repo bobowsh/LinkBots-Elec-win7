@@ -1,0 +1,19 @@
+# 依赖与构建产物
+node_modules/
+dist/
+dist-pack/
+out/
+tmp/
+*.log
+
+# 运行时与安装包（体积大，不进仓库）
+*.7z
+*.exe
+electron-v*/
+payload*/
+
+# 编辑器与本机配置
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
