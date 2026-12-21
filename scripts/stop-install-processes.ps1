@@ -4,6 +4,9 @@
 # Matching by full path, never by image name: another LinkBots build may run from elsewhere, and
 # killing "LinkBots.exe" by name would take that one down too.
 #
+# This runs under the *system* PowerShell on the target machine, which on Windows 7 SP1 is 2.0: only
+# Windows PowerShell 2.0 cmdlets are used here (Get-WmiObject, not Get-CimInstance).
+#
 #   powershell -NoProfile -ExecutionPolicy Bypass -File stop-install-processes.ps1 -InstallDir D:\Apps\LinkBots-Elec-win7
 param(
   [Parameter(Mandatory = $true)]
@@ -16,7 +19,8 @@ $root = $InstallDir.TrimEnd('\')
 if (-not (Test-Path -LiteralPath $root)) { exit 0 }
 
 $prefix = "$root\app\"
-$processes = Get-CimInstance Win32_Process | Where-Object {
+# Get-WmiObject exists on Windows 7's PowerShell 2.0; Get-CimInstance does not (3.0+).
+$processes = Get-WmiObject Win32_Process | Where-Object {
   $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
 }
 foreach ($process in $processes) {
