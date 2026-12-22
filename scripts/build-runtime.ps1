@@ -51,6 +51,11 @@ foreach ($rel in $libreOfficePackages) {
 # 2. the dsh-win7 primary runtime: Win7-patched node.exe, Python, pnpm, wheels
 Copy-Tree (Join-Path $runtimeSrc 'primary-runtime') (Join-Path $OutDir 'runtime\primary-runtime')
 
+# 2.5 pywin32 for that Python: unpacked from a pinned, offline wheel (scripts\pywin32.lock.json), never
+# installed with pip and never from the network. The step only adds files and re-checks the Windows 7
+# rebuilds (PythonVista interpreter, cryptography/onnxruntime/pymupdf shims) before and after.
+& (Join-Path $PSScriptRoot 'vendor-pywin32.ps1') -AppDir $OutDir
+
 # 3. dsh-win7's bundled PowerShell 7 (prepended to PATH on Windows 7 by the shell)
 Copy-Tree (Join-Path $runtimeSrc 'pwsh') (Join-Path $OutDir 'runtime\pwsh')
 

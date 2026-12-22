@@ -24,6 +24,7 @@ import {
   isPreWindows8,
   primaryRuntimeDir,
   pwshDir,
+  pythonDir,
   runtimeCandidates,
 } from './paths.mjs'
 
@@ -196,6 +197,7 @@ async function startHost() {
   const logFile = join(userData, 'logs', 'host.log')
   const preWindows8 = isPreWindows8(process.getSystemVersion())
   const pwsh = pwshDir(appDir)
+  const python = pythonDir(appDir)
   host = new HostProcess({
     node,
     cli,
@@ -206,6 +208,7 @@ async function startHost() {
       env: process.env,
       dataDir,
       primaryRuntime: primaryRuntimeDir(appDir),
+      python: existsSync(join(python, 'python.exe')) ? python : undefined,
       pwsh: existsSync(join(pwsh, 'pwsh.exe')) ? pwsh : undefined,
       preWindows8,
     }),

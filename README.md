@@ -58,18 +58,26 @@ dsh-win7 运行时（默认路径见脚本参数）。
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1 `
   -ElectronZip E:\dsbot-work\dsh-win7-git\out\electron-v44.2.0-win32-x64.zip
 
-# 2) 运行时：DSH 0.3.0-rc.3 Win7 补丁运行时 + factory，并逐项校验
+# 2) 内置 Python 的 pywin32：wheel 离线下到 dist\thirdparty\pywin32，之后打包只用这份，不再联网
+node --use-system-ca scripts\fetch-pywin32.mjs
+
+# 3) 运行时：DSH 0.3.0-rc.3 Win7 补丁运行时 + factory，并把 pywin32 解进内置 Python，逐项校验
 powershell -ExecutionPolicy Bypass -File scripts\build-runtime.ps1 `
   -RuntimeSource E:\dsbot-work\LinkBots-win7\dist\stage\app
 
-# 3) 安装包：verify-runtime 通过后由 NSIS 出包，并核对 payload 不含 pdb
+# 4) 安装包：verify-runtime 通过后由 NSIS 出包，并核对 payload 不含 pdb
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 
-# 4) 测试
-npm test        # 或 node --test --test-isolation=none tests/shell.test.mjs tests/host-process.test.mjs
+# 5) 测试（含安装器契约：默认交互向导、/S 才静默）
+npm test        # 或 node --test --test-isolation=none tests/shell.test.mjs tests/host-process.test.mjs tests/installer.test.mjs
 ```
 
 `build.ps1` 会清空 `dist\stage\app`，所以顺序是「先壳、再运行时、最后安装包」；只想重出安装包时从第 3 步开始。
+`build-installer.ps1` 会写 `dist\build-info.json`，除 `bytes` / `sha256` / `builtAt` 外还记下 `commit`（`git rev-parse HEAD`）与 `worktreeClean`，安装包可追溯到具体的提交。
+出包前会先剪掉运行时用不到的文件（`*.map`、`*.d.ts`、包内 README/CHANGELOG），再交给 NSIS 压成一个流：
+这是实测比「打 7z 载荷、安装时用 7z.exe 解」更快的一条路（同一棵树下装 54 s 对 133 s）。`dsh-runtime`
+这类要交给子进程 `node.exe` 跑的代码必须是实体文件，不能进 `app.asar`（`app.asar` 只适用于 Electron
+自己执行的壳代码）。
 
 ## 目录
 
@@ -83,7 +91,7 @@ npm test        # 或 node --test --test-isolation=none tests/shell.test.mjs tes
 | `src\preload.cjs` | `dshDesktop` 标记、启动页桥、无边框标题栏与主题上报 |
 | `src\boot\` | 启动页（进度与失败原因） |
 | `scripts\` | 构建、运行时装配、校验、出安装包 |
-| `installer\LinkBots-Elec-win7.nsi` | 静默安装/卸载的 NSIS 脚本 |
+| `installer\LinkBots-Elec-win7.nsi` | NSIS 脚本：默认交互向导，`/S` 才静默 |
 | `tests\` | 单元测试（`node --test`） |
 
 安装后的布局（`<安装根>` 默认为 `%LOCALAPPDATA%\LinkBots-Elec-win7`）：
@@ -95,21 +103,34 @@ npm test        # 或 node --test --test-isolation=none tests/shell.test.mjs tes
     resources\app\         本仓库的壳代码（不打包 asar，便于现场排查）
     runtime\
       dsh-runtime\         DSH 0.3.0-rc.3（含 Win7 补丁原生模块）
-      primary-runtime\     Win7 补丁 node.exe 24.22.3 + Python + pnpm
+      primary-runtime\     Win7 补丁 node.exe 24.22.3 + Python 3.12.14（内置 pywin32 312）+ pnpm
       pwsh\                PowerShell 7.2.24（Win7 上补进 PATH）
     factory\               出厂插件与技能（首次启动时播种到 data\）
-  data\                    DSH home（首次启动/安装时创建）
+  data\                    DSH home（安装时就建好，含 linkbot profile 与出厂插件/技能；首次启动只补缺）
 ```
+
+启动后，Host 进程（以及它拉起的工具、技能）的 `PATH` 最前面就是自带的 Python：
+`app\runtime\primary-runtime\dependencies\python`（Python 3.12.14 + pywin32 312），所以这些进程里执行
+`python` 用的都是这一份。系统的 `py` 启动器、注册表与 `py.ini` 一律不改：赋值只发生在这一次的进程环境里。
 
 ## 安装 / 卸载
 
-安装与卸载一律静默、不弹窗：
+**默认是交互向导**：双击 `LinkBots-Setup.exe` 会弹出安装向导，可以选安装目录（默认
+`%LOCALAPPDATA%\LinkBots-Elec-win7`），装完向导自动关闭。卸载同理：控制面板「卸载」或直接运行
+`uninstall.exe` 会先问一次，确认后才删。
+
+只有显式带 `/S` 才静默，用于无人值守 / 批量部署；静默时全程不弹窗，结果只能看退出码：
 
 ```
-LinkBots-Setup.exe /S              # 静默安装
-LinkBots-Setup.exe /S /D=C:\Apps\LinkBots-Elec-win7
-"%LOCALAPPDATA%\LinkBots-Elec-win7\app\uninstall.exe" /S   # 静默卸载
+LinkBots-Setup.exe                                  # 交互向导（默认）
+LinkBots-Setup.exe /S                               # 静默安装到默认目录
+LinkBots-Setup.exe /S /D=C:\Apps\LinkBots-Elec-win7 # 静默安装到指定目录（/D 必须放最后且不加引号）
+"%LOCALAPPDATA%\LinkBots-Elec-win7\app\uninstall.exe"       # 交互卸载（默认）
+"%LOCALAPPDATA%\LinkBots-Elec-win7\app\uninstall.exe" /S    # 静默卸载
 ```
+
+安装/卸载两条路径都由 `scripts\verify-install.ps1` 在隔离目录里实测：无参数启动必须出现向导窗口，
+`/S` 必须静默装完/删净。
 
 ## 已知限制
 

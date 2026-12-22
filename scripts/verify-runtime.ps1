@@ -65,6 +65,28 @@ Check 'the DSH CLI entry the shell starts exists' {
 Check 'the primary runtime carries Python and pnpm metadata' {
   Test-Path -LiteralPath (Join-Path $AppDir 'runtime\primary-runtime\runtime.json')
 }
+# pywin32 rides along in that Python (scripts\vendor-pywin32.ps1). The check imports it with `-s`, so
+# the machine's own user site-packages cannot make a missing payload look fine.
+$pywin32Manifest = Join-Path $AppDir 'runtime\primary-runtime\pywin32.json'
+$bundledPython = Join-Path $AppDir 'runtime\primary-runtime\dependencies\python\python.exe'
+Check 'pywin32 is vendored into the bundled Python' {
+  (Test-Path -LiteralPath $pywin32Manifest) -and ((Test-Path -LiteralPath $bundledPython)) -and
+    ([IO.File]::ReadAllText($pywin32Manifest) | ConvertFrom-Json).package -eq 'pywin32'
+}
+Check 'the bundled Python imports pywin32 from the payload alone' {
+  $output = & $bundledPython -s -c "import win32api, win32con, pythoncom; print(win32api.GetComputerName())" 2>&1
+  ($LASTEXITCODE -eq 0) -and (($output | Select-Object -Last 1) -match '\S')
+}
+Check 'the Windows 7 rebuilds still match the baseline recorded with pywin32' {
+  $pythonRoot = Join-Path $AppDir 'runtime\primary-runtime\dependencies\python'
+  $ok = $true
+  foreach ($patch in ([IO.File]::ReadAllText($pywin32Manifest) | ConvertFrom-Json).win7Patches) {
+    $path = Join-Path $pythonRoot $patch.path
+    if (-not (Test-Path -LiteralPath $path)) { $ok = $false; continue }
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $patch.sha256) { $ok = $false }
+  }
+  $ok
+}
 Check 'PowerShell 7 is bundled for Win7' {
   Test-Path -LiteralPath (Join-Path $AppDir 'runtime\pwsh\pwsh.exe')
 }

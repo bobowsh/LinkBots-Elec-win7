@@ -75,6 +75,15 @@ export const primaryRuntimeDir = (appDir) => join(appDir, 'runtime', 'primary-ru
 export const pwshDir = (appDir) => join(appDir, 'runtime', 'pwsh')
 
 /**
+ * The interpreter that ships inside the primary runtime: `runtime\primary-runtime\dependencies\python`.
+ * Prepended to the Host's PATH, so `python` in a tool or a skill is this one (with pywin32 in it) and
+ * not whatever the machine happens to have installed.
+ * @param {string} appDir
+ * @returns {string}
+ */
+export const pythonDir = (appDir) => join(appDir, 'runtime', 'primary-runtime', 'dependencies', 'python')
+
+/**
  * The DSH home of this install: an env override, else the `data` folder beside `app` — an exe in
  * `D:\LinkBots-Elec-win7\app` gets `D:\LinkBots-Elec-win7\data`. Anywhere else (a dev run) it is
  * `userData\data`.
