@@ -1,4 +1,5 @@
-﻿; LinkBots-Elec-win7 installer: a per-user install, silent with /S, no dialogs in silent mode.
+﻿; LinkBots-Elec-win7 installer: a per-user install. Double-clicked it runs the wizard (the user picks
+; the folder); run with /S it installs silently and shows no dialog at all.
 ; The app tree (dist\stage\app) is the whole payload: engine, shell and the DSH Win7 runtime.
 Unicode true
 !include "MUI2.nsh"
@@ -18,8 +19,10 @@ RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\LinkBots-Elec-win7"
 InstallDirRegKey HKCU "Software\LinkBots-Elec-win7" "InstallDir"
 SetCompressor /SOLID lzma
-ShowInstDetails show
-ShowUninstDetails show
+; The wizard's progress page must not scroll a line per file: the payload is tens of thousands of files
+; and the user only needs to know it is working. Errors still stop the run and surface as an exit code.
+ShowInstDetails hide
+ShowUninstDetails hide
 AutoCloseWindow true
 
 VIProductVersion "0.1.0.0"
@@ -36,9 +39,11 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "bobowsh"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-; Silent mode (/S) shows no window and no dialog: failures surface as exit codes only.
-SilentInstall silent
-SilentUnInstall silent
+; `normal` is what keeps the wizard: the silent flag is then set only by an explicit /S on the command
+; line. (`silent` here would mean "always silent, whatever the arguments" and is what a plain
+; double-click used to do, so it is named on purpose: a regression must not put it back.)
+SilentInstall normal
+SilentUnInstall normal
 
 ; The installer must not read the previous InstallDir itself: `/D=<dir>` has to win over it, and it
 ; is applied after .onInit, so an override here would silently install into the old folder instead.
@@ -56,29 +61,56 @@ FunctionEnd
 
 Section "Install"
   SetOutPath "$INSTDIR"
-  ; A running copy would hold its executables open: stop it (and the Host it started) first.
-  ; The helper ships inside app\ and matches processes by full path, never by image name: another
-  ; LinkBots build may run from elsewhere. (A $TEMP copy is not used: File's /oname wants a file
-  ; name, not a path.)
+  ; A running copy would hold its executables open: stop it (and the Host it started) first. The helper
+  ; matches processes by full path, never by image name: another LinkBots build may run from elsewhere.
   SetOutPath "$INSTDIR\app"
   File "..\scripts\stop-install-processes.ps1"
   nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\app\stop-install-processes.ps1" -InstallDir "$INSTDIR"'
   Pop $0
   Sleep 500
 
-  SetOutPath "$INSTDIR\app"
-  File /r "..\dist\stage\app\*.*"
-  File "..\scripts\uninstall-cleanup.ps1"
+  ; The whole tree - app\ and the DSH home (data\, seeded at build time with the profile and the
+  ; bundled plugins/skills) - arrives as one 7z archive that the 7z.exe travelling inside it unpacks.
+  ; NSIS' own File /r was measured to leave some of the DLLs and scripts behind on this tree (helpers
+  ; among them), and one archive installs faster than ~28k individual writes.
+  SetOutPath "$INSTDIR"
+  SetCompress off
+  File "..\dist\pack\payload.7z"
+  File "..\dist\pack\7z.exe"
+  File "..\dist\pack\7z.dll"
+  File "..\dist\pack\7z-License.txt"
+  SetCompress auto
+  nsExec::Exec '"$INSTDIR\7z.exe" x "$INSTDIR\payload.7z" -o"$INSTDIR" -y -bso0 -bsp0'
+  Pop $0
+  Delete "$INSTDIR\payload.7z"
+  Delete "$INSTDIR\7z.exe"
+  Delete "$INSTDIR\7z.dll"
+  Delete "$INSTDIR\7z-License.txt"
+  ${IfNot} ${FileExists} "$INSTDIR\app\${APP_EXE}"
+    ; /S must stay dialog-free: the wizard explains, a silent run only reports the exit code.
+    ${IfNot} ${Silent}
+      MessageBox MB_ICONSTOP "安装失败：解压后找不到 $INSTDIR\app\${APP_EXE}。请重新运行安装程序。"
+    ${EndIf}
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
+  ${IfNot} ${FileExists} "$INSTDIR\data\profiles\linkbot\package.json"
+    ${IfNot} ${Silent}
+      MessageBox MB_ICONSTOP "安装失败：无法初始化 DSH 配置目录 $INSTDIR\data。请重新运行安装程序。"
+    ${EndIf}
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
 
-  ; The DSH home is created on first start by the shell itself (src\profile.mjs): it writes the
-  ; linkbot profile and seeds app\factory into it. One place, so a dev run and an install behave
-  ; the same way.
+  ; The DSH home is prepared at build time and shipped here, so an install is complete before the
+  ; first start; the shell re-runs the same idempotent seeding at every start for upgrades.
   WriteRegStr HKCU "Software\LinkBots-Elec-win7" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${PRODUCT_NAME}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "0.1.0"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\app\${APP_EXE}"
   WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "bobowsh"
-  WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\app\uninstall.exe" /S'
+  ; The control panel's default action opens the uninstaller's wizard; /S is kept for unattended runs.
+  WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\app\uninstall.exe"'
   WriteRegStr HKCU "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\app\uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1

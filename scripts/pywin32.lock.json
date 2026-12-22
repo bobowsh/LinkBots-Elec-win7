@@ -1,0 +1,67 @@
+{
+  "$comment": [
+    "pywin32 for the bundled Python: one wheel, fetched offline into dist\\thirdparty\\pywin32 and unpacked",
+    "into site-packages by scripts\\vendor-pywin32.ps1 (the same way dsh-win7's primary-runtime unpacks its",
+    "locked wheels). Nothing here is installed with pip on the target machine.",
+    "win7Patches is the baseline of the Windows 7 rebuilds that already ship in the bundled Python",
+    "(PythonVista interpreter plus the cryptography/onnxruntime/pymupdf wheels rebuilt by dsh-win7);",
+    "vendor-pywin32.ps1 refuses to touch the tree when one of them no longer matches.",
+    "vcruntime140.dll and vcruntime140_1.dll are the VC++ runtime copies the interpreter build carries, not a Windows 7 patch: they are deliberately not part of this baseline, because Windows Defender removes exactly those two names when this unsigned installer writes them (measured on the build machine: the same bytes land fine when written under a different name). The VC++ redistributable that Windows 7 needs anyway supplies them system-wide, and the bundled Python imports pywin32 without them (verified against an installed tree)."
+  ],
+  "pythonVersion": "3.12.14",
+  "pythonDir": "runtime\\primary-runtime\\dependencies\\python",
+  "package": {
+    "name": "pywin32",
+    "version": "312",
+    "wheel": "pywin32-312-cp312-cp312-win_amd64.whl",
+    "sha256": "b457f6d628a47e8a7346ce22acb7e1a46a4a78b52e1d17e1af56871bd19a93bc",
+    "bytes": 6914841,
+    "index": "https://mirrors.aliyun.com/pypi/simple/"
+  },
+  "indexes": [
+    "https://pypi.tuna.tsinghua.edu.cn/simple/",
+    "https://mirrors.aliyun.com/pypi/simple/"
+  ],
+  "win7Patches": [
+    {
+      "path": "python.exe",
+      "sha256": "af52c0c9d99f11ed06b1f7e0a8ee6a88d83350f01d10235ce5bb7818cb1982c5",
+      "why": "PythonVista 3.12.14 build of CPython: the python-build-standalone build needs Win8+ APIs"
+    },
+    {
+      "path": "python312.dll",
+      "sha256": "7b1858ba0883a9ec4591c674a2912f358fce8130e485d298534457be93f096ba",
+      "why": "the same build's interpreter library"
+    },
+    {
+      "path": "python3.dll",
+      "sha256": "de1dd17853cbb0eb459357129ecab1f8769c53f31714bb023ac787706f5b20d3",
+      "why": "the same build's stable-ABI forwarder"
+    },
+    {
+      "path": "pythonw.exe",
+      "sha256": "37ff0b0e07487e756707bd7b24741a1ebb3e0fce18d4d26cdab146e811bfa2af",
+      "why": "the same build's windowed launcher"
+    },
+    {
+      "path": "api-ms-win-core-path-l1-1-0.dll",
+      "sha256": "d813558c885e9fa30e430c00e1b08673347c20a801a0ea1522856f15cc294c4e",
+      "why": "shim for the PathCch* functions Windows 7 lacks"
+    },
+    {
+      "path": "Lib\\site-packages\\cryptography\\hazmat\\bindings\\dshw7.dll",
+      "sha256": "7b03d233d45f6c485711716317a58923b90711e5d3aa5d757769ae199c5aa1a4",
+      "why": "shim inside the Win7 rebuild of cryptography 50.0.2 (dsh-win7 wheel sha256 9b3ef9127d88f2a73ab55103feba7267995eb47936c49efc98b0ef700f289227)"
+    },
+    {
+      "path": "Lib\\site-packages\\onnxruntime\\capi\\dsho.dll",
+      "sha256": "8d71a7b14756bb6e2069b933c316b1345d2bb80d078a1c3516b407fec67ddeea",
+      "why": "shim inside the Win7 rebuild of onnxruntime 1.32.0 (dsh-win7 wheel sha256 a30af553f6c3b874c8f09240bba788ba26193e6f65acf70b626240dd66bf71ab)"
+    },
+    {
+      "path": "Lib\\site-packages\\pymupdf\\dshmu.dll",
+      "sha256": "8df369dba4cddccf7cdc645d5575c9c16fb3d349e451159a0bbfea0fe9d035d7",
+      "why": "shim inside the Win7 rebuild of PyMuPDF 2.1 (dsh-win7 wheel sha256 00252a5508a98ee628c8bf9b61d3124b3aaa7dbf68f314c9decdc8bb4681ef0a)"
+    }
+  ]
+}

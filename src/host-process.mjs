@@ -61,10 +61,10 @@ const INHERITED_PREFIX = /^(?:DSH_|LINKBOT_)/iu
 
 /**
  * The environment of the Host process.
- * @param {{ env: NodeJS.ProcessEnv, dataDir: string, primaryRuntime?: string, pwsh?: string, preWindows8?: boolean }} options
+ * @param {{ env: NodeJS.ProcessEnv, dataDir: string, primaryRuntime?: string, python?: string, pwsh?: string, preWindows8?: boolean }} options
  * @returns {NodeJS.ProcessEnv}
  */
-export function hostEnvironment({ env, dataDir, primaryRuntime, pwsh, preWindows8 = false }) {
+export function hostEnvironment({ env, dataDir, primaryRuntime, python, pwsh, preWindows8 = false }) {
   const telemetry = env.DSH_TELEMETRY_DISABLED
   const cleaned = scrubGitConfigEnv(Object.fromEntries(
     Object.entries(env).filter(([key]) => !INHERITED_PREFIX.test(key)),
@@ -73,6 +73,10 @@ export function hostEnvironment({ env, dataDir, primaryRuntime, pwsh, preWindows
   cleaned.DSH_TELEMETRY_DISABLED = telemetry === undefined || telemetry === '' ? '1' : telemetry
   if (primaryRuntime !== undefined && primaryRuntime !== '') cleaned.DSH_PRIMARY_RUNTIME = primaryRuntime
   const prepend = []
+  // The bundled Python first: `python` inside the Host, its tools and the skills has to be the one this
+  // install ships (with pywin32 in it), not whichever 3.x the machine has on PATH. Only this child's
+  // environment changes; the machine's own PATH and Python launcher are left alone.
+  if (python !== undefined && python !== '') prepend.push(python)
   if (preWindows8 && pwsh !== undefined && pwsh !== '') prepend.push(pwsh)
   if (prepend.length > 0) {
     const old = cleaned.PATH

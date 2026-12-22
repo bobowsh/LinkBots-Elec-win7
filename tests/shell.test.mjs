@@ -93,6 +93,22 @@ test('the Host environment describes this install and drops the parent DSH/LinkB
   assert.equal(env.GIT_CONFIG_COUNT, '1')
 })
 
+test('the bundled Python comes first on the Host PATH', () => {
+  const cleaned = hostEnvironment({
+    env: { PATH: 'C:\\Windows\\system32' },
+    dataDir: 'D:\\LinkBots-Elec-win7\\data',
+    python: 'D:\\LinkBots-Elec-win7\\app\\runtime\\primary-runtime\\dependencies\\python',
+    pwsh: 'D:\\LinkBots-Elec-win7\\app\\runtime\\pwsh',
+    preWindows8: true,
+  })
+  const pathParts = cleaned.PATH.split(';')
+  // `python` inside the Host, its tools and the skills has to be the bundled one (the one with pywin32),
+  // and the machine's own PATH is only appended - never rewritten and never registered system-wide.
+  assert.equal(pathParts[0], 'D:\\LinkBots-Elec-win7\\app\\runtime\\primary-runtime\\dependencies\\python')
+  assert.equal(pathParts[1], 'D:\\LinkBots-Elec-win7\\app\\runtime\\pwsh')
+  assert.equal(pathParts.at(-1), 'C:\\Windows\\system32')
+})
+
 test('an explicit telemetry setting and no Win7 PATH prepend leave the rest alone', () => {
   const cleaned = hostEnvironment({ env: { PATH: 'C:\\x', DSH_TELEMETRY_DISABLED: '0' }, dataDir: 'D:\\data' })
   assert.equal(cleaned.DSH_TELEMETRY_DISABLED, '0')
