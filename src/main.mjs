@@ -22,7 +22,9 @@ import {
   findRuntimeDir,
   firstEnv,
   isPreWindows8,
+  nodeBinDir,
   primaryRuntimeDir,
+  pnpmShimDir,
   pwshDir,
   pythonDir,
   runtimeCandidates,
@@ -198,6 +200,8 @@ async function startHost() {
   const preWindows8 = isPreWindows8(process.getSystemVersion())
   const pwsh = pwshDir(appDir)
   const python = pythonDir(appDir)
+  const pnpmShims = pnpmShimDir(appDir)
+  const nodeBin = nodeBinDir(appDir)
   host = new HostProcess({
     node,
     cli,
@@ -209,6 +213,8 @@ async function startHost() {
       dataDir,
       primaryRuntime: primaryRuntimeDir(appDir),
       python: existsSync(join(python, 'python.exe')) ? python : undefined,
+      pnpmShimDir: existsSync(join(pnpmShims, 'pnpm.cmd')) ? pnpmShims : undefined,
+      nodeBinDir: existsSync(join(nodeBin, 'node.exe')) ? nodeBin : undefined,
       pwsh: existsSync(join(pwsh, 'pwsh.exe')) ? pwsh : undefined,
       preWindows8,
     }),

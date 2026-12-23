@@ -60,11 +60,21 @@ export const scrubGitConfigEnv = (env) => Object.fromEntries(
 const INHERITED_PREFIX = /^(?:DSH_|LINKBOT_)/iu
 
 /**
+ * The key a Windows environment object spells PATH with. Windows keeps the casing it was given
+ * (`Path` in a default environment), so writing `cleaned.PATH` would add a second, differently
+ * cased variable: Node sorts `PATH` before `Path` and the child then sees only the prepended
+ * entries — the machine's own PATH is gone. Find the existing key and prepend to it in place.
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {string}
+ */
+const pathKeyOf = (env) => Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH'
+
+/**
  * The environment of the Host process.
- * @param {{ env: NodeJS.ProcessEnv, dataDir: string, primaryRuntime?: string, python?: string, pwsh?: string, preWindows8?: boolean }} options
+ * @param {{ env: NodeJS.ProcessEnv, dataDir: string, primaryRuntime?: string, python?: string, pnpmShimDir?: string, nodeBinDir?: string, pwsh?: string, preWindows8?: boolean }} options
  * @returns {NodeJS.ProcessEnv}
  */
-export function hostEnvironment({ env, dataDir, primaryRuntime, python, pwsh, preWindows8 = false }) {
+export function hostEnvironment({ env, dataDir, primaryRuntime, python, pnpmShimDir, nodeBinDir, pwsh, preWindows8 = false }) {
   const telemetry = env.DSH_TELEMETRY_DISABLED
   const cleaned = scrubGitConfigEnv(Object.fromEntries(
     Object.entries(env).filter(([key]) => !INHERITED_PREFIX.test(key)),
@@ -77,10 +87,16 @@ export function hostEnvironment({ env, dataDir, primaryRuntime, python, pwsh, pr
   // install ships (with pywin32 in it), not whichever 3.x the machine has on PATH. Only this child's
   // environment changes; the machine's own PATH and Python launcher are left alone.
   if (python !== undefined && python !== '') prepend.push(python)
+  // The shell's shim directory (src\shims: pnpm.cmd / npx.cmd pointing at the bundled pnpm) comes
+  // before the machine's PATH too, so a fresh install finds pnpm and npx without Node.js installed.
+  if (pnpmShimDir !== undefined && pnpmShimDir !== '') prepend.push(pnpmShimDir)
+  // The bundled node.exe's directory: the .bin launchers pnpm dlx runs for a package ask for `node`.
+  if (nodeBinDir !== undefined && nodeBinDir !== '') prepend.push(nodeBinDir)
   if (preWindows8 && pwsh !== undefined && pwsh !== '') prepend.push(pwsh)
   if (prepend.length > 0) {
-    const old = cleaned.PATH
-    cleaned.PATH = `${prepend.join(';')}${old === undefined || old === '' ? '' : `;${old}`}`
+    const key = pathKeyOf(cleaned)
+    const old = cleaned[key]
+    cleaned[key] = `${prepend.join(';')}${old === undefined || old === '' ? '' : `;${old}`}`
   }
   return cleaned
 }
