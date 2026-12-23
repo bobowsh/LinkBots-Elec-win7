@@ -74,8 +74,13 @@ npm test        # 或 node --test --test-isolation=none tests/shell.test.mjs tes
 
 `build.ps1` 会清空 `dist\stage\app`，所以顺序是「先壳、再运行时、最后安装包」；只想重出安装包时从第 3 步开始。
 `build-installer.ps1` 会写 `dist\build-info.json`，除 `bytes` / `sha256` / `builtAt` 外还记下 `commit`（`git rev-parse HEAD`）与 `worktreeClean`，安装包可追溯到具体的提交。
-出包前会先剪掉运行时用不到的文件（`*.map`、`*.d.ts`、包内 README/CHANGELOG），再交给 NSIS 压成一个流：
-这是实测比「打 7z 载荷、安装时用 7z.exe 解」更快的一条路（同一棵树下装 54 s 对 133 s）。`dsh-runtime`
+出包前会先剪掉运行时用不到的文件（`*.map`、`*.d.ts`、包内 README/CHANGELOG），再把整棵安装树
+（`app\` 与播种好的 `data\`）打成**一个** `payload.7z`，安装时由随包的 `7z.exe` 解压：NSIS 的
+`File /r` 在这棵树上会漏写一部分 DLL/脚本（helper 也在内），7z 载荷一条不少，装起来也更快。
+代价是载荷不做文件级增量，所以解压分三路：`app\`（程序）与 `data\` 下的出厂插件/技能用 `-y` 覆盖——
+新构建的插件必须能进到已有安装，否则升级拿到的还是旧插件；`data\` 其余部分用 `-aos` 只补缺，profile、
+`cordis.patch.yml` 和用户自己加的文件都保持原样。要定制就写在 profile 的 patch 层，别改出厂插件，
+它们属于程序文件、会随包更新。`dsh-runtime`
 这类要交给子进程 `node.exe` 跑的代码必须是实体文件，不能进 `app.asar`（`app.asar` 只适用于 Electron
 自己执行的壳代码）。
 

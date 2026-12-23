@@ -128,6 +128,43 @@ Check 'no debug symbols are installed' {
   (Get-ChildItem -LiteralPath $InstallDir -Recurse -Filter *.pdb -ErrorAction SilentlyContinue | Measure-Object).Count -eq 0
 }
 
+# 2b. An upgrade - a second run into the same folder - must do two things: replace what belongs to the
+# program (app\ and the factory plugins/skills under data\) and keep what belongs to the user (the
+# profile, its cordis patch, files they added). The plugin side is probed by planting a stale version
+# in the installed plugin and expecting the reinstall to overwrite it - with the previous data\ -y the
+# user's profile was reset instead, and with data\ -aos the new plugin would never arrive.
+$userFile = Join-Path $InstallDir 'data\profiles\linkbot\user-keep-me.txt'
+$patchFile = Join-Path $InstallDir 'data\profiles\linkbot\cordis.patch.yml'
+$workspaceFile = Join-Path $InstallDir 'data\profiles\linkbot\pnpm-workspace.yaml'
+$installedPlugin = Join-Path $InstallDir 'data\profiles\linkbot\node_modules\@kadaliao\dsh-bots\package.json'
+$appFile = Join-Path $InstallDir 'app\resources\app\src\main.mjs'
+$appHash = (Get-FileHash -LiteralPath $appFile -Algorithm SHA256).Hash
+[IO.File]::WriteAllText($userFile, "keep me`n")
+$patchBefore = [IO.File]::ReadAllText($patchFile)
+[IO.File]::WriteAllText($patchFile, $patchBefore + "# a user edit`n")
+# package.json / pnpm-workspace.yaml are shipped in the payload, so only the payload's own -aos can keep
+# them: a file that is merely absent from the archive would survive any overwrite mode.
+$workspaceBefore = [IO.File]::ReadAllText($workspaceFile)
+[IO.File]::WriteAllText($workspaceFile, $workspaceBefore + "# a user edit`n")
+[IO.File]::WriteAllText($appFile, "// tampered`n")
+$pluginVersion = ([IO.File]::ReadAllText($installedPlugin) | ConvertFrom-Json).version
+[IO.File]::WriteAllText($installedPlugin, ([IO.File]::ReadAllText($installedPlugin) -replace ('"version":\s*"' + [regex]::Escape($pluginVersion) + '"'), '"version": "0.0.0-stale"'))
+$upgrade = Start-Process -FilePath $Setup -ArgumentList "/S /D=$InstallDir" -Wait -PassThru
+Check 'reinstalling over the same folder exits 0' { $upgrade.ExitCode -eq 0 }
+Check 'a file the user added to the DSH home survives a reinstall' { Test-Path -LiteralPath $userFile }
+Check 'the user''s cordis patch survives a reinstall' {
+  [IO.File]::ReadAllText($patchFile).Contains('# a user edit')
+}
+Check 'a shipped profile file the user edited survives a reinstall' {
+  [IO.File]::ReadAllText($workspaceFile).Contains('# a user edit')
+}
+Check 'the factory plugins are updated by the reinstall (the stale version is gone)' {
+  ([IO.File]::ReadAllText($installedPlugin) | ConvertFrom-Json).version -eq $pluginVersion
+}
+Check 'the program itself is refreshed by the reinstall (a tampered app file is back)' {
+  (Get-FileHash -LiteralPath $appFile -Algorithm SHA256).Hash -eq $appHash
+}
+
 $entry = Get-ItemProperty -LiteralPath $uninstallKey -ErrorAction SilentlyContinue
 Check 'the uninstall entry is registered' { -not [string]::IsNullOrEmpty($entry.UninstallString) }
 Check 'the control panel uninstall opens the wizard (no /S)' { $entry.UninstallString -notmatch '/S' }
