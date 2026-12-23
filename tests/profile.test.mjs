@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { CORE_BUNDLES, ensureProfile, factoryBundles, mergeBundles, profileManifest } from '../src/profile.mjs'
+import { CORE_BUNDLES, ensureProfile, factoryBundles, mergeBundles, profileManifest, profilePatch } from '../src/profile.mjs'
 
 const temp = () => mkdtempSync(join(tmpdir(), 'lbwin7-profile-'))
 
@@ -23,6 +23,15 @@ function factory() {
   // A library inside the factory, not a bundle: DSH would skip it with a warning every boot.
   write('plugins/library/package.json', '{"name":"a-library"}')
   write('skills/demo/SKILL.md', '# demo\n')
+  return root
+}
+
+/** A factory that ships dsh-bots: the bundle whose shared workspace the fresh patch points. */
+function botsFactory() {
+  const root = temp()
+  const dir = join(root, 'plugins', '@kadaliao', 'dsh-bots')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'package.json'), '{"name":"@kadaliao/dsh-bots","dsh":{"bundle":"./cordis.patch.yml"}}')
   return root
 }
 
@@ -52,6 +61,40 @@ test('a fresh home gets the profile files and the factory content', () => {
   assert.equal(existsSync(join(profileDir, 'node_modules', 'plain', 'index.js')), true)
   assert.equal(existsSync(join(profileDir, 'node_modules', '@scope', 'one', 'package.json')), true)
   assert.equal(existsSync(join(dataDir, 'skills', 'demo', 'SKILL.md')), true)
+})
+
+test('a fresh profile points the dsh-bots shared workspace at <data>/workspace', () => {
+  const dataDir = join(temp(), 'data')
+  ensureProfile({ dataDir, factoryDir: botsFactory() })
+  const patch = readFileSync(join(dataDir, 'profiles', 'linkbot', 'cordis.patch.yml'), 'utf8')
+  assert.match(patch, /^- id: bots$/mu)
+  assert.ok(patch.includes("workdir: '"))
+  assert.ok(patch.includes(`workdir: '${join(dataDir, 'workspace').replace(/\\/gu, '/')}'`))
+  assert.ok(patch.includes('enabled: true'))
+  assert.ok(patch.includes('workdirs: {}'))
+  assert.ok(!patch.includes('bots/workspace'))
+})
+
+test('the dsh-bots workspace follows the workspace the shell resolved', () => {
+  const dataDir = join(temp(), 'data')
+  ensureProfile({ dataDir, factoryDir: botsFactory(), workspace: 'E:/somewhere/ws' })
+  const patch = readFileSync(join(dataDir, 'profiles', 'linkbot', 'cordis.patch.yml'), 'utf8')
+  assert.ok(patch.includes("workdir: 'E:/somewhere/ws'"))
+})
+
+test('a fresh profile without dsh-bots keeps the empty patch layer', () => {
+  const dataDir = join(temp(), 'data')
+  ensureProfile({ dataDir, factoryDir: factory() })
+  assert.equal(
+    readFileSync(join(dataDir, 'profiles', 'linkbot', 'cordis.patch.yml'), 'utf8'),
+    '# Your patch layer for this dsh profile, applied after every bundle layer:\n'
+      + '# a top-level YAML array of loader patch entries.\n[]\n',
+  )
+})
+
+test('profilePatch turns Windows separators into / and escapes a quote', () => {
+  assert.ok(profilePatch('D:\\LinkBots\\data\\workspace').includes("workdir: 'D:/LinkBots/data/workspace'"))
+  assert.ok(profilePatch("C:/O'Brien/workspace").includes("workdir: 'C:/O''Brien/workspace'"))
 })
 
 test('a second start changes nothing', () => {

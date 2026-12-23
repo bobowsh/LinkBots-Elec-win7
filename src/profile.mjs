@@ -11,8 +11,33 @@ import { PROFILE_NAME } from './paths.mjs'
 /** The bundles every linkbot profile starts with. */
 export const CORE_BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']
 
-const PATCH_TEMPLATE = '# Your patch layer for this dsh profile, applied after every bundle layer:\n'
-  + '# a top-level YAML array of loader patch entries.\n[]\n'
+const PATCH_HEADER = '# Your patch layer for this dsh profile, applied after every bundle layer:\n'
+  + '# a top-level YAML array of loader patch entries.\n'
+
+const PATCH_TEMPLATE = `${PATCH_HEADER}[]\n`
+
+/** The bundle whose shared workspace a fresh profile points at `<data>\workspace`. */
+export const BOTS_BUNDLE = '@kadaliao/dsh-bots'
+
+/**
+ * The patch layer a fresh linkbot profile starts with, when its factory ships dsh-bots: one loader
+ * patch entry that puts the plugin's shared workspace at this install's workspace root
+ * (`<data>\workspace`). The plugin defaults it to `<DSH home>\bots\workspace`.
+ *
+ * A loader patch entry replaces the node's whole `config` object (it is not a deep merge), so the
+ * keys the plugin's own template sets (enabled, workdirs) are spelled out again beside `workdir`.
+ * @param {string} workspace
+ * @returns {string}
+ */
+export function profilePatch(workspace) {
+  const workdir = workspace.replace(/\\/gu, '/').replace(/'/gu, "''")
+  return PATCH_HEADER
+    + '- id: bots\n'
+    + '  config:\n'
+    + '    enabled: true\n'
+    + `    workdir: '${workdir}'\n`
+    + '    workdirs: {}\n'
+}
 
 const PNPM_WORKSPACE = 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n'
 
@@ -114,10 +139,10 @@ function seedTree(from, to) {
 
 /**
  * Make sure the DSH home has a usable linkbot profile, and seed the bundled factory content.
- * @param {{ dataDir: string, factoryDir?: string }} options
+ * @param {{ dataDir: string, factoryDir?: string, workspace?: string }} options
  * @returns {{ created: boolean, merged: boolean, seededPlugins: boolean, seededSkills: boolean }}
  */
-export function ensureProfile({ dataDir, factoryDir }) {
+export function ensureProfile({ dataDir, factoryDir, workspace }) {
   const profileDir = join(dataDir, 'profiles', PROFILE_NAME)
   mkdirSync(profileDir, { recursive: true })
 
@@ -135,9 +160,13 @@ export function ensureProfile({ dataDir, factoryDir }) {
     created = true
   }
   const patch = join(profileDir, 'cordis.patch.yml')
-  if (!existsSync(patch)) { writeFileSync(patch, PATCH_TEMPLATE); created = true }
-  const workspace = join(profileDir, 'pnpm-workspace.yaml')
-  if (!existsSync(workspace)) { writeFileSync(workspace, PNPM_WORKSPACE); created = true }
+  if (!existsSync(patch)) {
+    const root = workspace ?? join(dataDir, 'workspace')
+    writeFileSync(patch, bundles.includes(BOTS_BUNDLE) ? profilePatch(root) : PATCH_TEMPLATE)
+    created = true
+  }
+  const pnpmWorkspace = join(profileDir, 'pnpm-workspace.yaml')
+  if (!existsSync(pnpmWorkspace)) { writeFileSync(pnpmWorkspace, PNPM_WORKSPACE); created = true }
 
   const merged = mergeBundles(manifest, bundles)
   const seededPlugins = pluginsDir !== undefined && seedTree(pluginsDir, join(profileDir, 'node_modules'))

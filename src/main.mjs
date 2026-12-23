@@ -189,7 +189,7 @@ async function startHost() {
   // A fresh DSH home has no `linkbot` profile: DSH only creates one from a CLI command, and boot
   // would stop with "profile linkbot does not exist". This also seeds the bundled plugins/skills.
   status('正在准备 DSH 配置…')
-  ensureProfile({ dataDir, factoryDir: existsSync(join(appDir, 'factory')) ? join(appDir, 'factory') : undefined })
+  ensureProfile({ dataDir, workspace, factoryDir: existsSync(join(appDir, 'factory')) ? join(appDir, 'factory') : undefined })
 
   status('正在启动 DSH…')
   const { node, cli } = resolveRuntime()
