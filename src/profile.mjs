@@ -20,23 +20,63 @@ const PATCH_TEMPLATE = `${PATCH_HEADER}[]\n`
 export const BOTS_BUNDLE = '@kadaliao/dsh-bots'
 
 /**
- * The patch layer a fresh linkbot profile starts with, when its factory ships dsh-bots: one loader
- * patch entry that puts the plugin's shared workspace at this install's workspace root
- * (`<data>\workspace`). The plugin defaults it to `<DSH home>\bots\workspace`.
+ * The loader patch entry that puts the dsh-bots plugin's shared workspace at this install's
+ * workspace root (`<data>\workspace`). The plugin defaults it to `<DSH home>\bots\workspace`.
  *
  * A loader patch entry replaces the node's whole `config` object (it is not a deep merge), so the
  * keys the plugin's own template sets (enabled, workdirs) are spelled out again beside `workdir`.
  * @param {string} workspace
  * @returns {string}
  */
-export function profilePatch(workspace) {
+export function botsWorkspaceEntry(workspace) {
   const workdir = workspace.replace(/\\/gu, '/').replace(/'/gu, "''")
-  return PATCH_HEADER
-    + '- id: bots\n'
+  return '- id: bots\n'
     + '  config:\n'
     + '    enabled: true\n'
     + `    workdir: '${workdir}'\n`
     + '    workdirs: {}\n'
+}
+
+/** The patch layer a fresh linkbot profile starts with when its factory ships dsh-bots. */
+export function profilePatch(workspace) {
+  return PATCH_HEADER + botsWorkspaceEntry(workspace)
+}
+
+/**
+ * Whether a patch layer text already has an entry for the dsh-bots node (`- id: bots`): the
+ * user's own then, so nothing is appended.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function hasBotsPatch(text) {
+  for (const raw of text.split('\n')) {
+    // Strip an inline comment first: `- id: bots # 自定义工作区` is the user's entry too.
+    const line = raw.replace(/#.*$/u, '').trim()
+    if (/^-\s*id\s*:\s*['"]?bots['"]?\s*$/u.test(line)) return true
+  }
+  return false
+}
+
+/**
+ * Add the dsh-bots workspace entry to an existing profile patch layer (an upgrade): no change when
+ * it already has an `id: bots` entry (the user's own). An empty layer (`[]` or blank) is replaced.
+ * @param {string} text
+ * @param {string} workspace
+ * @returns {string}
+ */
+export function mergeBotsPatch(text, workspace) {
+  if (hasBotsPatch(text)) return text
+  const entry = botsWorkspaceEntry(workspace)
+  const trimmed = text.trim()
+  if (trimmed === '') return entry
+  // Only the whole patch layer's placeholder is the last non-empty line reading `[]` (after
+  // trimming). An indented `items: []` is a value, not the placeholder.
+  const lines = text.trimEnd().split('\n')
+  if (lines[lines.length - 1].trim() === '[]') {
+    lines[lines.length - 1] = entry
+    return lines.join('\n')
+  }
+  return `${text.trimEnd()}\n${entry}`
 }
 
 const PNPM_WORKSPACE = 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n'
@@ -160,10 +200,28 @@ export function ensureProfile({ dataDir, factoryDir, workspace }) {
     created = true
   }
   const patch = join(profileDir, 'cordis.patch.yml')
+  const workspaceRoot = workspace ?? join(dataDir, 'workspace')
+  const hasBots = bundles.includes(BOTS_BUNDLE)
   if (!existsSync(patch)) {
-    const root = workspace ?? join(dataDir, 'workspace')
-    writeFileSync(patch, bundles.includes(BOTS_BUNDLE) ? profilePatch(root) : PATCH_TEMPLATE)
+    writeFileSync(patch, hasBots ? profilePatch(workspaceRoot) : PATCH_TEMPLATE)
     created = true
+  } else if (hasBots) {
+    // An upgrade: point an older profile at the workspace root too, unless it has its own entry.
+    try {
+      const text = readFileSync(patch, 'utf8')
+      const next = mergeBotsPatch(text, workspaceRoot)
+      if (next !== text) {
+        const temp = `${patch}.tmp`
+        writeFileSync(temp, next)
+        try {
+          renameSync(temp, patch)
+        } catch {
+          writeFileSync(patch, next)
+        }
+      }
+    } catch {
+      // A blocked patch layer must not keep the shell from starting.
+    }
   }
   const pnpmWorkspace = join(profileDir, 'pnpm-workspace.yaml')
   if (!existsSync(pnpmWorkspace)) { writeFileSync(pnpmWorkspace, PNPM_WORKSPACE); created = true }

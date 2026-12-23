@@ -97,6 +97,75 @@ test('profilePatch turns Windows separators into / and escapes a quote', () => {
   assert.ok(profilePatch("C:/O'Brien/workspace").includes("workdir: 'C:/O''Brien/workspace'"))
 })
 
+test('an older profile with the empty patch layer gains the bots workspace entry (upgrade)', () => {
+  const dataDir = join(temp(), 'data')
+  const profileDir = join(dataDir, 'profiles', 'linkbot')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(join(profileDir, 'package.json'), '{"name":"dsh-profile-linkbot","private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","@kadaliao/dsh-bots"]}}}')
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), '# Your patch layer for this dsh profile, applied after every bundle layer:\n# a top-level YAML array of loader patch entries.\n[]\n')
+  writeFileSync(join(profileDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\n')
+
+  ensureProfile({ dataDir, factoryDir: botsFactory() })
+  const patch = readFileSync(join(profileDir, 'cordis.patch.yml'), 'utf8')
+  assert.ok(patch.includes('- id: bots'))
+  assert.ok(patch.includes(`workdir: '${join(dataDir, 'workspace').replace(/\\/gu, '/')}'`))
+  assert.ok(!patch.includes('[]'))
+})
+
+test('an existing profile patch with other entries gets the bots entry appended', () => {
+  const dataDir = join(temp(), 'data')
+  const profileDir = join(dataDir, 'profiles', 'linkbot')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(join(profileDir, 'package.json'), '{"name":"dsh-profile-linkbot","private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","@kadaliao/dsh-bots"]}}}')
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), '- id: llm-pi-ai\n  config: {}\n')
+  writeFileSync(join(profileDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\n')
+
+  ensureProfile({ dataDir, factoryDir: botsFactory() })
+  const patch = readFileSync(join(profileDir, 'cordis.patch.yml'), 'utf8')
+  assert.ok(patch.includes('- id: llm-pi-ai'))
+  assert.ok(patch.includes('- id: bots'))
+})
+
+test('a user-written id: bots entry is left alone (not overwritten)', () => {
+  const dataDir = join(temp(), 'data')
+  const profileDir = join(dataDir, 'profiles', 'linkbot')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(join(profileDir, 'package.json'), '{"name":"dsh-profile-linkbot","private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","@kadaliao/dsh-bots"]}}}')
+  const mine = "- id: bots\n  config:\n    enabled: false\n    workdir: 'C:/mine'\n"
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), mine)
+  writeFileSync(join(profileDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\n')
+
+  ensureProfile({ dataDir, factoryDir: botsFactory() })
+  assert.equal(readFileSync(join(profileDir, 'cordis.patch.yml'), 'utf8'), mine)
+})
+
+test('an indented "[]" value is not mistaken for the empty patch placeholder', () => {
+  const dataDir = join(temp(), 'data')
+  const profileDir = join(dataDir, 'profiles', 'linkbot')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(join(profileDir, 'package.json'), '{"name":"dsh-profile-linkbot","private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","@kadaliao/dsh-bots"]}}}')
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), '- id: something\n  config:\n    items: []\n')
+  writeFileSync(join(profileDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\n')
+
+  ensureProfile({ dataDir, factoryDir: botsFactory() })
+  const patch = readFileSync(join(profileDir, 'cordis.patch.yml'), 'utf8')
+  assert.ok(patch.includes('items: []\n- id: bots\n'))
+  assert.ok(!patch.includes('[]- id: bots'))
+})
+
+test('an id: bots entry with an inline comment still counts as the user\'s own', () => {
+  const dataDir = join(temp(), 'data')
+  const profileDir = join(dataDir, 'profiles', 'linkbot')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(join(profileDir, 'package.json'), '{"name":"dsh-profile-linkbot","private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","@kadaliao/dsh-bots"]}}}')
+  const mine = "- id: bots # 自定义工作区\n  config:\n    enabled: false\n    workdir: 'C:/mine'\n"
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), mine)
+  writeFileSync(join(profileDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\n')
+
+  ensureProfile({ dataDir, factoryDir: botsFactory() })
+  assert.equal(readFileSync(join(profileDir, 'cordis.patch.yml'), 'utf8'), mine)
+})
+
 test('a second start changes nothing', () => {
   const dataDir = join(temp(), 'data')
   const factoryDir = factory()
