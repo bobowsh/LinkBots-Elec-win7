@@ -75,12 +75,15 @@ export const primaryRuntimeDir = (appDir) => join(appDir, 'runtime', 'primary-ru
 export const pwshDir = (appDir) => join(appDir, 'runtime', 'pwsh')
 
 /**
- * The directory holding this shell's `pnpm.cmd` / `npx.cmd` shims ( `src\shims` ). Prepended to the
- * Host's PATH so `pnpm` and `npx` reach the bundled pnpm in `runtime\primary-runtime\dependencies\pnpm`
- * even on a fresh install that has no Node.js of its own.
+ * The directory holding this shell's `pnpm.cmd` / `npx.cmd` shims: `resources\app\src\shims` under
+ * the install's `app` folder. Prepended to the Host's PATH so `pnpm` and `npx` reach the bundled
+ * pnpm in `runtime\primary-runtime\dependencies\pnpm` even on a fresh install that has no Node.js of
+ * its own. Taking appDir (not the module's own folder) keeps a source/dev run — where that folder
+ * is not there — from prepending a shim whose relative runtime path would not resolve.
+ * @param {string} appDir
  * @returns {string}
  */
-export const pnpmShimDir = () => join(SOURCE_DIR, 'shims')
+export const pnpmShimDir = (appDir) => join(appDir, 'resources', 'app', 'src', 'shims')
 
 /**
  * The directory of the bundled node.exe: `runtime\primary-runtime\dependencies\node\bin`. Prepended

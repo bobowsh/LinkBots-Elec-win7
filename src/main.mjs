@@ -200,7 +200,7 @@ async function startHost() {
   const preWindows8 = isPreWindows8(process.getSystemVersion())
   const pwsh = pwshDir(appDir)
   const python = pythonDir(appDir)
-  const pnpmShims = pnpmShimDir()
+  const pnpmShims = pnpmShimDir(appDir)
   const nodeBin = nodeBinDir(appDir)
   host = new HostProcess({
     node,

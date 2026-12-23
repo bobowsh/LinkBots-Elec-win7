@@ -146,8 +146,8 @@ test('the pnpm shim directory and bundled node come before the machine PATH', ()
 })
 
 test('the pnpm and npx shims ship beside the shell source and point at the bundled pnpm', () => {
-  const dir = pnpmShimDir()
-  assert.equal(dir, join(here, '..', 'src', 'shims'))
+  const dir = join(here, '..', 'src', 'shims')
+  assert.equal(pnpmShimDir('D:\\LinkBots-Elec-win7\\app'), 'D:\\LinkBots-Elec-win7\\app\\resources\\app\\src\\shims')
   const pnpm = readFileSync(join(dir, 'pnpm.cmd'), 'utf8')
   assert.match(pnpm, /--expose-internals/u)
   assert.match(pnpm, /dependencies\\pnpm\\bin\\pnpm\.mjs/u)

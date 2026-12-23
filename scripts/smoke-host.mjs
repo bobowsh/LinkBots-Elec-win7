@@ -40,7 +40,7 @@ const host = new HostProcess({
     dataDir,
     primaryRuntime: primaryRuntimeDir(appDir),
     python: pythonDir(appDir),
-    pnpmShimDir: pnpmShimDir(),
+    pnpmShimDir: pnpmShimDir(appDir),
     nodeBinDir: nodeBinDir(appDir),
     pwsh: pwshDir(appDir),
     preWindows8: false,
