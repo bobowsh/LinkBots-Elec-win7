@@ -72,6 +72,29 @@ test('verify-install checks the wizard as well as /S', () => {
   assert.match(verify, /-ArgumentList '\/S'/)
 })
 
+test('an upgrade replaces the program and the factory content but never the user\'s DSH home', () => {
+  // One payload carries app\ and the seeded data\. Three passes: app\ overwritten (-y), the factory
+  // plugins/skills overwritten (-y) so a new build's plugin actually reaches an existing install, and
+  // the rest of data\ only filled in (-aos) so the profile and the user's files survive.
+  assert.match(nsisCode, /"app\\\*" -o"\$INSTDIR" -y/)
+  assert.match(nsisCode, /"data\\profiles\\linkbot\\node_modules\\\*" "data\\skills\\\*" -o"\$INSTDIR" -y/)
+  assert.match(nsisCode, /"data\\\*" -o"\$INSTDIR" -aos/)
+  const verify = read('scripts/verify-install.ps1')
+  assert.match(verify, /user-keep-me\.txt/)
+  assert.match(verify, /a user edit/)
+  assert.match(verify, /0\.0\.0-stale/)
+  assert.match(verify, /pnpm-workspace\.yaml/)
+  assert.match(verify, /tampered/)
+})
+
+test('a failed unpack fails the install instead of reporting success', () => {
+  // 7z writes tens of thousands of files; a partial unpack must end in an exit code, not a green run.
+  // All three unpack passes are checked, not only the first one.
+  const checks = nsisCode.match(/Pop \$0\s*\n\s*\$\{If\} \$0 != "0"/g) ?? []
+  assert.equal(checks.length, 3)
+  assert.match(nsisCode, /7z 退出码 \$0/)
+})
+
 test('verify-install checks that pywin32 came along and the Windows 7 rebuilds survived', () => {
   const verify = read('scripts/verify-install.ps1')
   assert.match(verify, /import win32api, win32con, pythoncom/)

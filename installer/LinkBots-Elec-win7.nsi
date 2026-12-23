@@ -80,8 +80,45 @@ Section "Install"
   File "..\dist\pack\7z.dll"
   File "..\dist\pack\7z-License.txt"
   SetCompress auto
-  nsExec::Exec '"$INSTDIR\7z.exe" x "$INSTDIR\payload.7z" -o"$INSTDIR" -y -bso0 -bsp0'
+  ; The payload is unpacked in three passes, because an upgrade has to do two different things at once:
+  ;   app\                  the program itself, replaced on every install (-y)
+  ;   data\...\node_modules, data\skills
+  ;                         the factory plugins and skills that ship with the program; they are
+  ;                         replaced too (-y), or a new build's plugin would never reach an existing
+  ;                         install (the shell's own seeding only adds files that are missing)
+  ;   data\ (rest)          the user's DSH home: written with -aos, which only adds files that are not
+  ;                         there yet, so the profile, the user's cordis.patch.yml and files they added
+  ;                         survive an upgrade or a reinstall into the same folder
+  ; Customisation belongs in the profile's patch layer (cordis.patch.yml), not inside the factory
+  ; plugins: those are program files and are replaced as such.
+  nsExec::Exec '"$INSTDIR\7z.exe" x "$INSTDIR\payload.7z" "app\*" -o"$INSTDIR" -y -bso0 -bsp0'
   Pop $0
+  ; A failed unpack must not count as an install. /S stays dialog-free and reports the exit code only.
+  ${If} $0 != "0"
+    ${IfNot} ${Silent}
+      MessageBox MB_ICONSTOP "安装失败：解压程序文件出错（7z 退出码 $0）。请重新运行安装程序。"
+    ${EndIf}
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
+  nsExec::Exec '"$INSTDIR\7z.exe" x "$INSTDIR\payload.7z" "data\profiles\linkbot\node_modules\*" "data\skills\*" -o"$INSTDIR" -y -bso0 -bsp0'
+  Pop $0
+  ${If} $0 != "0"
+    ${IfNot} ${Silent}
+      MessageBox MB_ICONSTOP "安装失败：更新插件与技能出错（7z 退出码 $0）。请重新运行安装程序。"
+    ${EndIf}
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
+  nsExec::Exec '"$INSTDIR\7z.exe" x "$INSTDIR\payload.7z" "data\*" -o"$INSTDIR" -aos -bso0 -bsp0'
+  Pop $0
+  ${If} $0 != "0"
+    ${IfNot} ${Silent}
+      MessageBox MB_ICONSTOP "安装失败：初始化 DSH 配置目录出错（7z 退出码 $0）。请重新运行安装程序。"
+    ${EndIf}
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
   Delete "$INSTDIR\payload.7z"
   Delete "$INSTDIR\7z.exe"
   Delete "$INSTDIR\7z.dll"
