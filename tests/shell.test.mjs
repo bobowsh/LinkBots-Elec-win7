@@ -2,7 +2,7 @@
 // the Host boots with.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { runInNewContext } from 'node:vm'
@@ -15,7 +15,7 @@ import {
   redact,
   withLogTail,
 } from '../src/host-process.mjs'
-import { cliPath, defaultDshHome, findRuntimeDir, isPreWindows8, isRuntimeDir } from '../src/paths.mjs'
+import { cliPath, defaultDshHome, findRuntimeDir, isPreWindows8, isRuntimeDir, nodeBinDir, pnpmShimDir } from '../src/paths.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -107,6 +107,55 @@ test('the bundled Python comes first on the Host PATH', () => {
   assert.equal(pathParts[0], 'D:\\LinkBots-Elec-win7\\app\\runtime\\primary-runtime\\dependencies\\python')
   assert.equal(pathParts[1], 'D:\\LinkBots-Elec-win7\\app\\runtime\\pwsh')
   assert.equal(pathParts.at(-1), 'C:\\Windows\\system32')
+})
+
+// Windows keeps PATH spelled `Path` by default: a literal cleaned.PATH would add a second variable
+// that Node sorts first, and the child would see only the prepended entries, not the machine's PATH.
+test('a Windows-cased Path is prepended in place instead of being shadowed by a second PATH', () => {
+  const cleaned = hostEnvironment({
+    env: { Path: 'C:\\Windows\\system32' },
+    dataDir: 'D:\\LinkBots-Elec-win7\\data',
+    python: 'D:\\LinkBots-Elec-win7\\app\\runtime\\primary-runtime\\dependencies\\python',
+  })
+  const pathKeys = Object.keys(cleaned).filter((key) => key.toUpperCase() === 'PATH')
+  assert.deepEqual(pathKeys, ['Path'])
+  assert.equal(cleaned.PATH, undefined)
+  const pathParts = cleaned.Path.split(';')
+  assert.equal(pathParts[0], 'D:\\LinkBots-Elec-win7\\app\\runtime\\primary-runtime\\dependencies\\python')
+  assert.equal(pathParts.at(-1), 'C:\\Windows\\system32')
+})
+
+test('the pnpm shim directory and bundled node come before the machine PATH', () => {
+  const shims = 'D:\\LinkBots-Elec-win7\\app\\resources\\app\\src\\shims'
+  const nodeBin = 'D:\\LinkBots-Elec-win7\\app\\runtime\\primary-runtime\\dependencies\\node\\bin'
+  const cleaned = hostEnvironment({
+    env: { PATH: 'C:\\Windows\\system32' },
+    dataDir: 'D:\\LinkBots-Elec-win7\\data',
+    python: 'D:\\LinkBots-Elec-win7\\app\\runtime\\primary-runtime\\dependencies\\python',
+    pnpmShimDir: shims,
+    nodeBinDir: nodeBin,
+    pwsh: 'D:\\LinkBots-Elec-win7\\app\\runtime\\pwsh',
+    preWindows8: true,
+  })
+  const pathParts = cleaned.PATH.split(';')
+  assert.equal(pathParts[0], 'D:\\LinkBots-Elec-win7\\app\\runtime\\primary-runtime\\dependencies\\python')
+  assert.equal(pathParts[1], shims)
+  assert.equal(pathParts[2], nodeBin)
+  assert.equal(pathParts[3], 'D:\\LinkBots-Elec-win7\\app\\runtime\\pwsh')
+  assert.equal(pathParts.at(-1), 'C:\\Windows\\system32')
+})
+
+test('the pnpm and npx shims ship beside the shell source and point at the bundled pnpm', () => {
+  const dir = pnpmShimDir()
+  assert.equal(dir, join(here, '..', 'src', 'shims'))
+  const pnpm = readFileSync(join(dir, 'pnpm.cmd'), 'utf8')
+  assert.match(pnpm, /--expose-internals/u)
+  assert.match(pnpm, /dependencies\\pnpm\\bin\\pnpm\.mjs/u)
+  assert.match(pnpm, /dependencies\\node\\bin\\node\.exe/u)
+  const npx = readFileSync(join(dir, 'npx.cmd'), 'utf8')
+  assert.match(npx, /npx\.mjs/u)
+  assert.equal(existsSync(join(dir, 'npx.mjs')), true)
+  assert.equal(nodeBinDir('D:\\LinkBots-Elec-win7\\app'), 'D:\\LinkBots-Elec-win7\\app\\runtime\\primary-runtime\\dependencies\\node\\bin')
 })
 
 test('an explicit telemetry setting and no Win7 PATH prepend leave the rest alone', () => {
