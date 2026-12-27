@@ -24,6 +24,7 @@ import {
   petWindowOptions,
   selectionWindowOptions,
 } from '../src/companion-options.mjs'
+import { PET_LOAD_MAX_ATTEMPTS, PET_LOAD_RETRY_MS, petLoadFailure } from '../src/companion-lifecycle.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const source = (relative) => readFileSync(join(here, '..', relative), 'utf8')
@@ -283,4 +284,42 @@ test('the companion IPC channels are the ones the page and the shell agree on', 
     'companion:selection-done',
     'companion:cursor-inside',
   ])
+})
+
+test('a pet page that never arrives drops its window, with one bounded rebuild', () => {
+  // The first try gets one rebuild, so a Host that is still starting its plugins still ends up with
+  // a pet; a second failure stops, and DSH's own page keeps drawing the orb.
+  assert.equal(PET_LOAD_MAX_ATTEMPTS, 2)
+  assert.equal(PET_LOAD_RETRY_MS, 10_000)
+  assert.deepEqual(petLoadFailure({ attempt: 1 }), { destroyWindow: true, attempts: 1, retry: true, retryDelayMs: 10_000 })
+  assert.deepEqual(petLoadFailure({ attempt: 2 }), { destroyWindow: true, attempts: 2, retry: false, retryDelayMs: 10_000 })
+  assert.equal(petLoadFailure({ attempt: 3 }).retry, false, 'a broken page is not retried forever')
+  // A missing or nonsensical counter behaves like the first try instead of never retrying.
+  assert.equal(petLoadFailure({ attempt: Number.NaN }).attempts, 1)
+  assert.equal(petLoadFailure({ attempt: 0 }).retry, true)
+  assert.equal(petLoadFailure({ attempt: -5 }).attempts, 1)
+  assert.equal(petLoadFailure({ attempt: 1.9 }).attempts, 1)
+  // The window is always dropped, whatever the counters say.
+  for (const attempt of [1, 2, 99, Number.NaN]) assert.equal(petLoadFailure({ attempt }).destroyWindow, true)
+})
+
+test('the shell drops a failed pet window and reports it, instead of leaving it hidden', () => {
+  const window = source('src/companion-window.mjs')
+  assert.match(window, /import \{ petLoadFailure \} from '\.\/companion-lifecycle\.mjs'/u)
+  // Both ways the page can fail to show take the same path: the load rejects, or the renderer dies.
+  assert.match(window, /try \{\s*\n\s*await win\.loadURL\(url\)/u, 'the load is awaited inside a try')
+  assert.match(window, /catch \(error\) \{\s*\n\s*this\.#failShow\(win, url, error\)/u, 'a rejected load is handled')
+  assert.match(window, /catch \(error\) \{\s*\n\s*this\.#failShow\(existing, url, error\)/u, 'so is re-pointing an existing window')
+  assert.match(window, /on\('render-process-gone'/u, 'a dead renderer is not left looking hosted')
+  assert.match(window, /#failShow\(win, url, new Error\(/u)
+  // Dropping the window is what makes `isHosted` false again, so DSH's page brings its orb back.
+  assert.match(window, /if \(this\.#window === win\) this\.#window = null\s*\n\s*if \(!win\.isDestroyed\(\)\) win\.destroy\(\)/u)
+  assert.match(window, /get isHosted\(\) \{\s*\n\s*return this\.window !== null/u)
+  // The rebuild is scheduled once and cancelled when the shell shows the pet again or leaves.
+  assert.match(window, /const plan = petLoadFailure\(\{ attempt: this\.#attempt \}\)/u)
+  assert.match(window, /if \(!plan\.retry \|\| this\.#origin === undefined\) return/u)
+  assert.match(window, /setTimeout\(\(\) => \{[\s\S]{0,200}void this\.show\(this\.#origin\)/u, 'the retry asks for the page again')
+  assert.match(window, /#stopRetry\(\)/u)
+  assert.match(window, /clearTimeout\(this\.#retryTimer\)/u)
+  assert.match(window, /this\.#stopRetry\(\)\s*\n\s*this\.#origin = origin/u, 'a fresh show cancels a pending rebuild')
 })
