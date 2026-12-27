@@ -86,6 +86,17 @@ contextBridge.exposeInMainWorld('linkbotCompanion', {
   },
   /** Move the pet window by a pointer delta while the orb is dragged. */
   moveBy: (dx, dy) => { ipcRenderer.send('companion:move', { dx: Number(dx) || 0, dy: Number(dy) || 0 }) },
+  /**
+   * Ask for room for the quick-answer card: the window grows up and to the left
+   * (the orb keeps its place on screen) and never past the work area. A request
+   * smaller than the base window means "back to the base window".
+   */
+  resizeForPanel: (width, height) => {
+    const w = Number(width)
+    const h = Number(height)
+    if (!Number.isFinite(w) || !Number.isFinite(h)) return
+    ipcRenderer.send('companion:panel-size', { width: w, height: h })
+  },
   /** false = the pointer goes through the window (nothing of the pet is under it). */
   setInteractive: (interactive) => { ipcRenderer.send('companion:set-interactive', interactive === true) },
   /** Hide the pet, capture the screen, crop the dragged rectangle; null when the user cancels. */

@@ -5,7 +5,7 @@
 // rather than by the shape of its source. The stand-in is written to a temporary folder next to a
 // copy of src/, because that is how Node resolves the bare `electron` import.
 import assert from 'node:assert/strict'
-import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
@@ -23,6 +23,7 @@ export const control = {
   loads: [],
   loadBehaviour: null,
   handlers: new Map(),
+  onHandlers: new Map(),
 }
 
 class WebContents extends EventEmitter {
@@ -75,7 +76,12 @@ export class BrowserWindow extends EventEmitter {
   getPosition() { return [...this.position] }
   setPosition(x, y) { this.position = [x, y] }
   getContentSize() { return [this.options.width ?? 360, this.options.height ?? 460] }
-  setBounds() {}
+  setBounds(bounds) {
+    this.position = [bounds.x, bounds.y]
+    this.options.width = bounds.width
+    this.options.height = bounds.height
+    this.emit('resized')
+  }
   setIgnoreMouseEvents() {}
   loadURL(url) { return this.webContents.loadURL(url) }
   loadFile() { return Promise.resolve() }
@@ -113,7 +119,7 @@ export const desktopCapturer = { getSources: async () => [] }
 
 export const ipcMain = {
   handle(channel, handler) { control.handlers.set(channel, handler) },
-  on() {},
+  on(channel, handler) { control.onHandlers.set(channel, handler) },
   removeListener() {},
 }
 `
@@ -284,4 +290,64 @@ test('the DSH page is told the pet is not hosted while no pet window works', asy
   const status = control.handlers.get('companion:status')
   assert.equal(typeof status, 'function')
   assert.deepEqual(await status(), { petHosted: false, petWindow: false })
+})
+
+test('room for a bigger quick-answer card: the window grows up and to the left, and the size is kept', async (t) => {
+  const positionFile = join(root, 'pet-window.json')
+  await rm(positionFile, { force: true })
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  const resize = control.onHandlers.get('companion:panel-size')
+  assert.equal(typeof resize, 'function', 'the page can ask for room')
+
+  // The pet starts in the work-area corner; the card asks for 760x780.
+  assert.deepEqual(win.getBounds(), { x: 1548, y: 568, width: 360, height: 460 })
+  resize({ sender: win.webContents }, { width: 760, height: 780 })
+  assert.deepEqual(win.getBounds(), { x: 1148, y: 248, width: 760, height: 780 }, 'grown up and left, corner kept')
+  assert.deepEqual(JSON.parse(await readFile(positionFile, 'utf8')), { x: 1148, y: 248, width: 760, height: 780 })
+
+  // Closing the card asks for the base window back.
+  resize({ sender: win.webContents }, { width: 0, height: 0 })
+  assert.deepEqual(win.getBounds(), { x: 1548, y: 568, width: 360, height: 460 }, 'the base window comes back')
+
+  // Only the pet window itself may ask, and only with numbers.
+  resize({ sender: {} }, { width: 900, height: 900 })
+  assert.equal(win.getBounds().width, 360, 'another page cannot resize the pet')
+  resize({ sender: win.webContents }, { width: 'big', height: 900 })
+  resize({ sender: win.webContents }, 'nonsense')
+  resize({ sender: win.webContents }, { width: -10, height: -10 })
+  assert.deepEqual(win.getBounds(), { x: 1548, y: 568, width: 360, height: 460 }, 'nonsense sizes are ignored')
+})
+
+test('the next start puts the base window where the pet was, never a remembered big card box', async (t) => {
+  const positionFile = join(root, 'pet-window.json')
+  // Left in the middle of a big card: the window box was 760x780 at (1148, 248),
+  // so its bottom-right corner (where the orb is) sits at (1908, 1028).
+  await writeFile(positionFile, `${JSON.stringify({ x: 1148, y: 248, width: 760, height: 780 })}\n`, 'utf8')
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  assert.deepEqual(
+    control.windows[0].getBounds(),
+    { x: 1548, y: 568, width: 360, height: 460 },
+    'the base window, with its bottom-right corner where the pet was',
+  )
+
+  // A box that no longer fits today's screen is still clamped inside the work area.
+  pet.destroy()
+  await writeFile(positionFile, `${JSON.stringify({ x: 1500, y: 500, width: 5000, height: 4000 })}\n`, 'utf8')
+  const again = newPet(t)
+  await again.show(ORIGIN)
+  const bounds = control.windows[0].getBounds()
+  assert.deepEqual({ width: bounds.width, height: bounds.height }, { width: 360, height: 460 })
+  assert.ok(bounds.x >= 0 && bounds.y >= 0)
+  assert.ok(bounds.x + bounds.width <= 1920 && bounds.y + bounds.height <= 1040)
+
+  // An old file with only a position still restores the base size there.
+  again.destroy()
+  await writeFile(positionFile, `${JSON.stringify({ x: 300, y: 200 })}\n`, 'utf8')
+  const third = newPet(t)
+  await third.show(ORIGIN)
+  assert.deepEqual(control.windows[0].getBounds(), { x: 300, y: 200, width: 360, height: 460 })
+  await rm(positionFile, { force: true })
 })

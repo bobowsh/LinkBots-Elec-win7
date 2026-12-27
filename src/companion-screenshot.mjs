@@ -91,3 +91,28 @@ export function clampWindowBounds(bounds, workArea) {
     height: Math.round(height),
   }
 }
+
+/**
+ * A window box resized to a requested size that keeps its bottom-right corner
+ * where it was.
+ *
+ * The pet page asks for room when its quick-answer card is dragged bigger. The
+ * orb sits in the window's bottom-right corner, so growing up and to the left
+ * leaves the orb exactly where the user sees it, while growing right/down would
+ * move it. The size is capped by the work area, and the box is then kept inside
+ * the work area, so a card can never be dragged off screen.
+ *
+ * @param {{x: number, y: number, width: number, height: number}} bounds the current box
+ * @param {{x: number, y: number, width: number, height: number}} workArea its display's work area
+ * @param {{width: number, height: number}} size the wanted box, and the minimum: a smaller
+ *   request means "give me the smallest box", which the caller passes as its base size
+ */
+export function grownWindowBounds(bounds, workArea, size) {
+  const width = Math.min(Math.max(Math.round(size.width), 1), workArea.width)
+  const height = Math.min(Math.max(Math.round(size.height), 1), workArea.height)
+  // The corner itself may sit outside the work area after a display change; anchor
+  // on where it is allowed to be.
+  const right = Math.min(bounds.x + bounds.width, workArea.x + workArea.width)
+  const bottom = Math.min(bounds.y + bounds.height, workArea.y + workArea.height)
+  return clampWindowBounds({ x: right - width, y: bottom - height, width, height }, workArea)
+}

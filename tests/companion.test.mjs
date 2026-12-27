@@ -12,6 +12,7 @@ import {
   clampWindowBounds,
   cropRectForSelection,
   cursorInsideBounds,
+  grownWindowBounds,
   petWindowBounds,
   selectionRect,
 } from '../src/companion-screenshot.mjs'
@@ -101,6 +102,36 @@ test('the pet window sits in the work area corner and never leaves it', () => {
   )
 })
 
+test('making room for a bigger card grows the window up and to the left, never off screen', () => {
+  const workArea = { x: 0, y: 0, width: 1920, height: 1040 }
+  // The pet starts in the corner: bottom-right corner at (1908, 1028).
+  const base = petWindowBounds(workArea, PET_WINDOW_SIZE)
+  assert.deepEqual(base, { x: 1548, y: 568, width: 360, height: 460 })
+
+  // A bigger card: the corner the orb sits in does not move, the box grows the
+  // other way. This is what keeps the pet still on screen while the card grows.
+  const grown = grownWindowBounds(base, workArea, { width: 760, height: 780 })
+  assert.deepEqual(grown, { x: 1148, y: 248, width: 760, height: 780 })
+  assert.equal(grown.x + grown.width, base.x + base.width, 'the right edge is unchanged')
+  assert.equal(grown.y + grown.height, base.y + base.height, 'the bottom edge is unchanged')
+
+  // Shrinking back to the base size restores the original box exactly.
+  assert.deepEqual(grownWindowBounds(grown, workArea, PET_WINDOW_SIZE), base)
+
+  // A size the display cannot hold is capped by the work area, not clipped.
+  const huge = grownWindowBounds(base, workArea, { width: 5000, height: 5000 })
+  assert.deepEqual(huge, { x: 0, y: 0, width: 1920, height: 1040 })
+
+  // A window that drifted off screen is pulled back with the corner it may keep.
+  const stray = { x: 3000, y: 2000, width: 360, height: 460 }
+  const pulled = grownWindowBounds(stray, workArea, { width: 600, height: 600 })
+  assert.ok(pulled.x >= 0 && pulled.y >= 0)
+  assert.ok(pulled.x + pulled.width <= workArea.width && pulled.y + pulled.height <= workArea.height)
+
+  // Sizes are whole DIP and never collapse to nothing.
+  assert.deepEqual(grownWindowBounds(base, workArea, { width: 0.4, height: 0 }), { x: 1907, y: 1027, width: 1, height: 1 })
+})
+
 test('the pet window is frameless, transparent, always on top, and out of the taskbar', () => {
   const options = petWindowOptions({ preload: 'D:\\app\\src\\preload.cjs', bounds: { x: 10, y: 20, width: 360, height: 460 } })
   assert.equal(options.frame, false)
@@ -174,6 +205,13 @@ test('the pet page and the DSH page both get the companion bridge, told apart by
   assert.deepEqual(sent(), { channel: COMPANION_IPC.Interactive, value: true })
   pet.exposed.linkbotCompanion.setInteractive('yes')
   assert.deepEqual(sent(), { channel: COMPANION_IPC.Interactive, value: false }, 'only a true value takes input')
+  // Room for a bigger quick-answer card: the page asks, the shell decides the box.
+  pet.exposed.linkbotCompanion.resizeForPanel(500, 400)
+  assert.deepEqual(sent(), { channel: COMPANION_IPC.PanelSize, value: { width: 500, height: 400 } })
+  // A value that is not a size never reaches the shell.
+  pet.exposed.linkbotCompanion.resizeForPanel('big', undefined)
+  pet.exposed.linkbotCompanion.resizeForPanel(Number.NaN, 400)
+  assert.deepEqual(sent(), { channel: COMPANION_IPC.PanelSize, value: { width: 500, height: 400 } }, 'nonsense sizes are dropped')
   pet.exposed.linkbotCompanion.openMainWindow()
   assert.deepEqual(sent(), { channel: COMPANION_IPC.OpenMain, value: null })
   assert.equal(typeof pet.exposed.linkbotCompanion.captureScreenshot, 'function')
@@ -277,6 +315,7 @@ test('the companion IPC channels are the ones the page and the shell agree on', 
   assert.deepEqual(Object.values(COMPANION_IPC), [
     'companion:status',
     'companion:move',
+    'companion:panel-size',
     'companion:set-interactive',
     'companion:capture',
     'companion:open-main',

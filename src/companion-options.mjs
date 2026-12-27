@@ -18,6 +18,7 @@ export const PET_WINDOW_SIZE = { width: 360, height: 460 }
 export const COMPANION_IPC = {
   Status: 'companion:status',
   Move: 'companion:move',
+  PanelSize: 'companion:panel-size',
   Interactive: 'companion:set-interactive',
   Capture: 'companion:capture',
   OpenMain: 'companion:open-main',

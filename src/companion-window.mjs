@@ -19,7 +19,14 @@ import { BrowserWindow, desktopCapturer, ipcMain, screen, session } from 'electr
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { writeError } from './console.mjs'
-import { clampWindowBounds, cropRectForSelection, cursorInsideBounds, petWindowBounds, selectionRect } from './companion-screenshot.mjs'
+import {
+  clampWindowBounds,
+  cropRectForSelection,
+  cursorInsideBounds,
+  grownWindowBounds,
+  petWindowBounds,
+  selectionRect,
+} from './companion-screenshot.mjs'
 import { PET_LOAD_STABLE_MS, petLoadFailure } from './companion-lifecycle.mjs'
 import {
   COMPANION_IPC as IPC,
@@ -394,10 +401,47 @@ export class CompanionWindow {
       if (win === null) return
       win.setIgnoreMouseEvents(interactive !== true, { forward: true })
     })
+    ipcMain.on(IPC.PanelSize, (event, value) => {
+      if (!fromCompanion(event) || !value || typeof value !== 'object') return
+      this.resizeForPanel(Number(value.width), Number(value.height))
+    })
     ipcMain.on(IPC.OpenMain, (event) => {
       if (!fromCompanion(event)) return
       this.#openMain()
     })
+  }
+
+  /**
+   * Make room for the quick-answer card.
+   *
+   * The card is a layer inside this window, so a card dragged bigger than the
+   * window needs the OS window to grow. The window's bottom-right corner is kept
+   * where it is (that is where the orb is), the size is capped by the work area,
+   * and a request below the base size — which is what closing the card sends —
+   * gives the base size back. Numbers that are not sizes are ignored.
+   *
+   * @param {number} width wanted window width in DIP
+   * @param {number} height wanted window height in DIP
+   * @returns {boolean} whether the window was resized
+   */
+  resizeForPanel(width, height) {
+    const win = this.window
+    if (win === null) return false
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0 || height < 0) return false
+    const workArea = screen.getDisplayMatching(win.getBounds()).workArea
+    const wanted = {
+      width: Math.max(width, PET_WINDOW_SIZE.width),
+      height: Math.max(height, PET_WINDOW_SIZE.height),
+    }
+    const bounds = win.getBounds()
+    const next = grownWindowBounds(bounds, workArea, wanted)
+    if (next.width === bounds.width && next.height === bounds.height
+      && next.x === bounds.x && next.y === bounds.y) {
+      return true
+    }
+    win.setBounds(next)
+    this.#rememberBounds(win)
+    return true
   }
 
   #restoreBounds() {
@@ -407,24 +451,50 @@ export class CompanionWindow {
       if (!existsSync(this.#positionFile)) return fallback
       const stored = JSON.parse(readFileSync(this.#positionFile, 'utf8'))
       if (![stored?.x, stored?.y].every(Number.isFinite)) return fallback
-      return clampWindowBounds({ x: stored.x, y: stored.y, width: fallback.width, height: fallback.height }, primary.workArea)
+      // The app starts at the base window even when it was left in the middle of a
+      // bigger card: an idle pet should not own a big empty window. The remembered
+      // box still says where the pet was, so keep that box's bottom-right corner —
+      // where the orb sits — and put the base window there.
+      const width = Number.isFinite(stored?.width) ? stored.width : fallback.width
+      const height = Number.isFinite(stored?.height) ? stored.height : fallback.height
+      const right = stored.x + Math.max(width, fallback.width)
+      const bottom = stored.y + Math.max(height, fallback.height)
+      return clampWindowBounds(
+        { x: right - fallback.width, y: bottom - fallback.height, width: fallback.width, height: fallback.height },
+        primary.workArea,
+      )
     } catch (error) {
       writeError(error)
       return fallback
     }
   }
 
-  #rememberPosition(win) {
-    const remember = () => {
-      if (win.isDestroyed()) return
-      try {
-        const [x, y] = win.getPosition()
-        writeFileSync(this.#positionFile, `${JSON.stringify({ x, y })}\n`, 'utf8')
-      } catch (error) {
-        writeError(error)
-      }
+  /**
+   * Write the window's box: where the pet is, and how big the window was.
+   *
+   * The size is not restored as-is — the app starts at the base window — but the
+   * box is what tells the next start which corner the orb was sitting on.
+   */
+  #rememberBounds(win) {
+    if (win.isDestroyed()) return
+    try {
+      const bounds = win.getBounds()
+      writeFileSync(this.#positionFile, `${JSON.stringify({
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+      })}\n`, 'utf8')
+    } catch (error) {
+      writeError(error)
     }
+  }
+
+  #rememberPosition(win) {
+    const remember = () => { this.#rememberBounds(win) }
     win.on('moved', remember)
+    // No 'resized' listener: the window is not user-resizable, so the only size
+    // changes are the ones resizeForPanel() makes, and it saves the box itself.
     win.on('closed', remember)
   }
 }
