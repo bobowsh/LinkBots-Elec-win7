@@ -64,6 +64,20 @@ export function petWindowBounds(workArea, size = { width: 360, height: 460 }, ma
   }
 }
 
+/**
+ * Whether the pointer is inside a window's box. Both sides are DIP: Electron's
+ * `getCursorScreenPoint()` and `getBounds()` report the same units.
+ *
+ * @param {{x: number, y: number, width: number, height: number}} bounds the window
+ * @param {{x: number, y: number}} point the cursor
+ */
+export function cursorInsideBounds(bounds, point) {
+  if (!bounds || !point) return false
+  if (![bounds.x, bounds.y, bounds.width, bounds.height, point.x, point.y].every(Number.isFinite)) return false
+  return point.x >= bounds.x && point.x < bounds.x + bounds.width
+    && point.y >= bounds.y && point.y < bounds.y + bounds.height
+}
+
 /** Keep a moved window's box inside the work area it belongs to. */
 export function clampWindowBounds(bounds, workArea) {
   const width = Math.min(bounds.width, workArea.width)

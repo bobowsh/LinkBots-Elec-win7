@@ -92,6 +92,17 @@ contextBridge.exposeInMainWorld('linkbotCompanion', {
   captureScreenshot: () => ipcRenderer.invoke('companion:capture'),
   /** Restore, show and focus the DSH window. */
   openMainWindow: () => { ipcRenderer.send('companion:open-main') },
+  /**
+   * Whether the pointer is inside the pet window's box. The window is click-through and Windows
+   * stops sending the page moves once the pointer is outside it, so the shell polls the cursor and
+   * reports the crossing. Returns an unsubscribe function.
+   */
+  onCursorInside: (handler) => {
+    if (typeof handler !== 'function') return () => {}
+    const listener = (_event, inside) => { handler(inside === true) }
+    ipcRenderer.on('companion:cursor-inside', listener)
+    return () => { ipcRenderer.removeListener('companion:cursor-inside', listener) }
+  },
 })
 
 // ---------------------------------------------------------------------------------------------

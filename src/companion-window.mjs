@@ -19,7 +19,7 @@ import { BrowserWindow, desktopCapturer, ipcMain, screen, session } from 'electr
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { writeError } from './console.mjs'
-import { clampWindowBounds, cropRectForSelection, petWindowBounds, selectionRect } from './companion-screenshot.mjs'
+import { clampWindowBounds, cropRectForSelection, cursorInsideBounds, petWindowBounds, selectionRect } from './companion-screenshot.mjs'
 import {
   COMPANION_IPC as IPC,
   PET_PAGE_PATH,
@@ -32,6 +32,9 @@ import {
 
 /** Let the pet leave the screen before it is captured, as the original does. */
 const HIDE_BEFORE_CAPTURE_MS = 220
+
+/** How often the shell asks Windows where the pointer is, for the launcher's leave rule. */
+const CURSOR_POLL_MS = 100
 
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
@@ -68,6 +71,8 @@ export class CompanionWindow {
   #destroying = false
   #capturing = false
   #registered = false
+  #cursorTimer = null
+  #cursorInside = true
 
   constructor({ preload, positionFile }) {
     this.#preload = preload
@@ -101,6 +106,7 @@ export class CompanionWindow {
     if (existing !== null) {
       if (existing.webContents.getURL() !== url) await existing.loadURL(url)
       if (!existing.isVisible()) existing.showInactive()
+      this.#trackCursor()
       return
     }
     const bounds = this.#restoreBounds()
@@ -110,6 +116,7 @@ export class CompanionWindow {
     win.setAlwaysOnTop(true, 'floating')
     win.setVisibleOnAllWorkspaces(true)
     win.on('closed', () => {
+      this.#stopTrackingCursor()
       if (this.#window === win) this.#window = null
     })
     win.webContents.on('did-finish-load', () => {
@@ -124,22 +131,53 @@ export class CompanionWindow {
       await win.loadURL(url)
       win.showInactive()
       this.#rememberPosition(win)
+      this.#trackCursor()
     } catch (error) {
       writeError(error)
     }
   }
 
   hide() {
+    this.#stopTrackingCursor()
     const win = this.window
     if (win !== null) win.hide()
   }
 
   destroy() {
     this.#destroying = true
+    this.#stopTrackingCursor()
     const win = this.window
     this.#window = null
     if (win !== null) win.destroy()
     this.#destroying = false
+  }
+
+  /**
+   * Tell the page when the pointer leaves the pet window and when it comes back.
+   *
+   * The window is click-through, and Windows stops sending the page moves once the
+   * pointer is outside it, so a page inside one window cannot see that the pointer
+   * left: its last known position keeps saying "still on the orb" and the hover
+   * launcher would stay open. LobsterAI polls the cursor in its main process for the
+   * same reason; the shell does too.
+   */
+  #trackCursor() {
+    this.#stopTrackingCursor()
+    this.#cursorInside = true
+    this.#cursorTimer = setInterval(() => {
+      const win = this.window
+      if (win === null || !win.isVisible()) return
+      const inside = cursorInsideBounds(win.getBounds(), screen.getCursorScreenPoint())
+      if (inside === this.#cursorInside) return
+      this.#cursorInside = inside
+      if (!win.webContents.isDestroyed()) win.webContents.send(IPC.CursorInside, inside)
+    }, CURSOR_POLL_MS)
+  }
+
+  #stopTrackingCursor() {
+    if (this.#cursorTimer === null) return
+    clearInterval(this.#cursorTimer)
+    this.#cursorTimer = null
   }
 
   /**

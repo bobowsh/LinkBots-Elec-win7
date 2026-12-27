@@ -23,6 +23,7 @@ export const COMPANION_IPC = {
   OpenMain: 'companion:open-main',
   SelectionFrame: 'companion:selection-frame',
   SelectionDone: 'companion:selection-done',
+  CursorInside: 'companion:cursor-inside',
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   SELECTION_MIN_SIZE,
   clampWindowBounds,
   cropRectForSelection,
+  cursorInsideBounds,
   petWindowBounds,
   selectionRect,
 } from '../src/companion-screenshot.mjs'
@@ -214,6 +215,17 @@ test('the selection page asks for the frame and reports the drag, through its br
   assert.match(preload, /contextBridge\.exposeInMainWorld/u)
 })
 
+test('the cursor-inside test matches the window box, in the units Electron reports', () => {
+  const bounds = { x: 1200, y: 500, width: 360, height: 460 }
+  assert.equal(cursorInsideBounds(bounds, { x: 1300, y: 700 }), true)
+  assert.equal(cursorInsideBounds(bounds, { x: 1200, y: 500 }), true, 'the top-left corner belongs to the window')
+  assert.equal(cursorInsideBounds(bounds, { x: 1560, y: 700 }), false, 'the right edge is the next pixel')
+  assert.equal(cursorInsideBounds(bounds, { x: 1300, y: 960 }), false, 'the bottom edge is the next pixel')
+  assert.equal(cursorInsideBounds(bounds, { x: -1164, y: -344 }), false, 'a pointer that left the screen is outside')
+  assert.equal(cursorInsideBounds(null, { x: 1, y: 1 }), false)
+  assert.equal(cursorInsideBounds(bounds, { x: Number.NaN, y: 1 }), false)
+})
+
 test('the selection page text is real Chinese, not a mojibake round-trip', () => {
   const html = source(`src/${SELECTION_PAGE}`)
   // A file read as GBK and written back as UTF-8 still decodes, so "it opens" proves nothing:
@@ -249,6 +261,15 @@ test('the shell registers the display-media handler and keeps the pet alive acro
   assert.match(window, /win\.setBounds\(display\.bounds\)/u, 'the selection window covers the whole display')
   assert.match(window, /cropRectForSelection\(region\.selection, region\.view/u, 'the crop maps through the page')
   assert.doesNotMatch(window, /cropRectForSelection\(selection, display\.size/u, 'not through the display it came from')
+  // The pet window is click-through and gets no moves once the pointer is outside it, so the
+  // shell has to poll the cursor and report the crossing; the page cannot see it on its own.
+  assert.match(window, /screen\.getCursorScreenPoint\(\)/u, 'the shell polls the cursor')
+  assert.match(window, /send\(IPC\.CursorInside, inside\)/u, 'and reports when the pointer crosses')
+  assert.match(window, /#trackCursor\(\)/u)
+  assert.match(window, /#stopTrackingCursor\(\)/u, 'and stops with the window')
+  const preload = source('src/preload.cjs')
+  assert.match(preload, /onCursorInside: \(handler\)/u)
+  assert.match(preload, /companion:cursor-inside/u)
 })
 
 test('the companion IPC channels are the ones the page and the shell agree on', () => {
@@ -260,5 +281,6 @@ test('the companion IPC channels are the ones the page and the shell agree on', 
     'companion:open-main',
     'companion:selection-frame',
     'companion:selection-done',
+    'companion:cursor-inside',
   ])
 })
