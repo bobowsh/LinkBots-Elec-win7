@@ -320,24 +320,30 @@ test('room for a bigger quick-answer card: the window grows up and to the left, 
   assert.deepEqual(win.getBounds(), { x: 1548, y: 568, width: 360, height: 460 }, 'nonsense sizes are ignored')
 })
 
-test('the size the card made room for comes back on the next start, inside the work area', async (t) => {
+test('the next start puts the base window where the pet was, never a remembered big card box', async (t) => {
   const positionFile = join(root, 'pet-window.json')
-  // A remembered room that fits today's display is restored as it was.
+  // Left in the middle of a big card: the window box was 760x780 at (1148, 248),
+  // so its bottom-right corner (where the orb is) sits at (1908, 1028).
   await writeFile(positionFile, `${JSON.stringify({ x: 1148, y: 248, width: 760, height: 780 })}\n`, 'utf8')
   const pet = newPet(t)
   await pet.show(ORIGIN)
-  assert.deepEqual(control.windows[0].getBounds(), { x: 1148, y: 248, width: 760, height: 780 })
+  assert.deepEqual(
+    control.windows[0].getBounds(),
+    { x: 1548, y: 568, width: 360, height: 460 },
+    'the base window, with its bottom-right corner where the pet was',
+  )
 
-  // One that no longer fits is clamped instead of leaving the pet off screen.
+  // A box that no longer fits today's screen is still clamped inside the work area.
   pet.destroy()
   await writeFile(positionFile, `${JSON.stringify({ x: 1500, y: 500, width: 5000, height: 4000 })}\n`, 'utf8')
   const again = newPet(t)
   await again.show(ORIGIN)
   const bounds = control.windows[0].getBounds()
-  assert.deepEqual({ width: bounds.width, height: bounds.height }, { width: 1920, height: 1040 })
+  assert.deepEqual({ width: bounds.width, height: bounds.height }, { width: 360, height: 460 })
   assert.ok(bounds.x >= 0 && bounds.y >= 0)
+  assert.ok(bounds.x + bounds.width <= 1920 && bounds.y + bounds.height <= 1040)
 
-  // An old file with only a position still restores the base size.
+  // An old file with only a position still restores the base size there.
   again.destroy()
   await writeFile(positionFile, `${JSON.stringify({ x: 300, y: 200 })}\n`, 'utf8')
   const third = newPet(t)

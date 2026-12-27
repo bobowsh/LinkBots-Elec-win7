@@ -451,12 +451,18 @@ export class CompanionWindow {
       if (!existsSync(this.#positionFile)) return fallback
       const stored = JSON.parse(readFileSync(this.#positionFile, 'utf8'))
       if (![stored?.x, stored?.y].every(Number.isFinite)) return fallback
-      // The size the card last made room for comes back too, clamped to what the
-      // display can show today (a smaller screen must not hide the pet).
-      const size = [stored?.width, stored?.height].every(Number.isFinite)
-        ? { width: stored.width, height: stored.height }
-        : { width: fallback.width, height: fallback.height }
-      return clampWindowBounds({ x: stored.x, y: stored.y, ...size }, primary.workArea)
+      // The app starts at the base window even when it was left in the middle of a
+      // bigger card: an idle pet should not own a big empty window. The remembered
+      // box still says where the pet was, so keep that box's bottom-right corner —
+      // where the orb sits — and put the base window there.
+      const width = Number.isFinite(stored?.width) ? stored.width : fallback.width
+      const height = Number.isFinite(stored?.height) ? stored.height : fallback.height
+      const right = stored.x + Math.max(width, fallback.width)
+      const bottom = stored.y + Math.max(height, fallback.height)
+      return clampWindowBounds(
+        { x: right - fallback.width, y: bottom - fallback.height, width: fallback.width, height: fallback.height },
+        primary.workArea,
+      )
     } catch (error) {
       writeError(error)
       return fallback
