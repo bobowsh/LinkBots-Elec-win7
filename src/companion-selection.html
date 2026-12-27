@@ -1,8 +1,8 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>閫夋嫨鎴睆鍖哄煙</title>
+<title>选择截屏区域</title>
 <style>
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
   body {
@@ -67,8 +67,8 @@
 <div id="selection"></div>
 <div id="size"></div>
 <div id="hint">
-  <span>鎷栧姩榧犳爣妗嗛€夎鎴彇鐨勫尯鍩燂紝Esc 鎴栧彸閿彇娑?/span>
-  <button id="cancel" type="button">鍙栨秷</button>
+  <span>拖动鼠标框选要截取的区域，Esc 或右键取消</span>
+  <button id="cancel" type="button">取消</button>
 </div>
 <script>
   const api = window.companionSelection
@@ -123,7 +123,7 @@
     // The first pixel of the box is the one under the pointer; keep the rest of the desktop dim.
     shade.style.display = 'none'
     sizeLabel.style.display = 'block'
-    sizeLabel.textContent = Math.round(rect.width) + ' 脳 ' + Math.round(rect.height)
+    sizeLabel.textContent = Math.round(rect.width) + ' × ' + Math.round(rect.height)
     sizeLabel.style.left = Math.min(window.innerWidth - 80, rect.x) + 'px'
     sizeLabel.style.top = Math.max(0, rect.y - 24) + 'px'
   }

@@ -200,6 +200,19 @@ test('the selection page asks for the frame and reports the drag, through its br
   assert.match(preload, /contextBridge\.exposeInMainWorld/u)
 })
 
+test('the selection page text is real Chinese, not a mojibake round-trip', () => {
+  const html = source(`src/${SELECTION_PAGE}`)
+  // A file read as GBK and written back as UTF-8 still decodes, so "it opens" proves nothing:
+  // check the characters that came out of that round trip, and the tag it swallowed.
+  assert.doesNotMatch(html, /\uFFFD/u, 'no replacement characters')
+  assert.doesNotMatch(html, /[閫鎴鍙鎷娑脳]/u, 'no text left over from a GBK round trip')
+  assert.match(html, /<title>选择截屏区域<\/title>/u)
+  assert.match(html, /<span>拖动鼠标框选要截取的区域，Esc 或右键取消<\/span>/u, 'the prompt closes its span')
+  assert.match(html, />取消<\/button>/u)
+  assert.match(html, /' × '/u, 'the size label uses a real multiplication sign')
+  assert.equal((html.match(/<span/gu) ?? []).length, (html.match(/<\/span>/gu) ?? []).length)
+})
+
 test('the shell registers the display-media handler and keeps the pet alive across a minimize', () => {
   const main = source('src/main.mjs')
   assert.match(main, /registerDisplayMediaHandler\(session\.defaultSession\)/u)
