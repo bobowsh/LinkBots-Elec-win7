@@ -469,7 +469,12 @@ export class CompanionWindow {
     }
   }
 
-  /** Write the window's box, so both where the pet is and the room it made survive a restart. */
+  /**
+   * Write the window's box: where the pet is, and how big the window was.
+   *
+   * The size is not restored as-is — the app starts at the base window — but the
+   * box is what tells the next start which corner the orb was sitting on.
+   */
   #rememberBounds(win) {
     if (win.isDestroyed()) return
     try {
