@@ -136,18 +136,21 @@ after(async () => { await rm(root, { recursive: true, force: true }) })
 const ORIGIN = 'http://127.0.0.1:9'
 
 /** A pet window driven by the real class, with a clean per-test slate. */
-function newPet() {
+function newPet(t) {
   control.windows.length = 0
   control.loads.length = 0
   control.loadBehaviour = null
-  return new CompanionWindow({ preload: join(root, 'src', 'preload.cjs'), positionFile: join(root, 'pet-window.json') })
+  const pet = new CompanionWindow({ preload: join(root, 'src', 'preload.cjs'), positionFile: join(root, 'pet-window.json') })
+  // The real class polls the cursor every 100 ms; leave no timer behind for the test runner.
+  t.after(() => { pet.destroy() })
+  return pet
 }
 
 const settle = async (times = 6) => { for (let i = 0; i < times; i += 1) await Promise.resolve() }
 
 test('a load that fails drops the window, then rebuilds once and stops', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const pet = newPet()
+  const pet = newPet(t)
   control.loadBehaviour = () => new Error('ERR_CONNECTION_REFUSED')
   await pet.show(ORIGIN)
   assert.equal(control.windows.length, 1, 'the window was built')
@@ -166,7 +169,7 @@ test('a load that fails drops the window, then rebuilds once and stops', async (
 
 test('a page that loads and then crashes is rebuilt at most once per attempt', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const pet = newPet()
+  const pet = newPet(t)
   await pet.show(ORIGIN)
   const first = control.windows[0]
   assert.equal(pet.isHosted, true)
@@ -189,7 +192,7 @@ test('a page that loads and then crashes is rebuilt at most once per attempt', a
 
 test('a window that worked for a while earns a fresh retry', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const pet = newPet()
+  const pet = newPet(t)
   // First failure, and the one rebuild that comes with it.
   control.loadBehaviour = () => new Error('ERR_CONNECTION_REFUSED')
   await pet.show(ORIGIN)
@@ -209,7 +212,7 @@ test('a window that worked for a while earns a fresh retry', async (t) => {
 
 test('destroy() cancels the rebuild, and a late failure cannot bring the pet back', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const pet = newPet()
+  const pet = newPet(t)
   // A failure first, so a rebuild really is pending when the shell leaves.
   control.loadBehaviour = () => new Error('ERR_CONNECTION_REFUSED')
   await pet.show(ORIGIN)
@@ -242,7 +245,7 @@ test('destroy() cancels the rebuild, and a late failure cannot bring the pet bac
 
 test('a fresh show() after the shell dropped the pet gets its own retry budget', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const pet = newPet()
+  const pet = newPet(t)
   control.loadBehaviour = () => new Error('ERR_CONNECTION_REFUSED')
   await pet.show(ORIGIN)
   pet.destroy()
@@ -258,7 +261,7 @@ test('a fresh show() after the shell dropped the pet gets its own retry budget',
 
 test('a crash and a rejected load of the same window ask for one rebuild, not two', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const pet = newPet()
+  const pet = newPet(t)
   let rejectLoad
   control.loadBehaviour = () => () => new Promise((_resolve, reject) => { rejectLoad = reject })
   const pending = pet.show(ORIGIN)
@@ -275,7 +278,7 @@ test('a crash and a rejected load of the same window ask for one rebuild, not tw
 
 test('the DSH page is told the pet is not hosted while no pet window works', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const pet = newPet()
+  const pet = newPet(t)
   control.loadBehaviour = () => new Error('ERR_FAILED')
   await pet.show(ORIGIN)
   const status = control.handlers.get('companion:status')
