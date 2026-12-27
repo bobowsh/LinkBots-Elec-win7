@@ -14,6 +14,13 @@ export const PET_LOAD_MAX_ATTEMPTS = 2
 export const PET_LOAD_RETRY_MS = 10_000
 
 /**
+ * How long a pet window has to keep working before its failures stop counting. Without this a page
+ * that loads and then crashes would start over from "first failure" every round and be rebuilt for
+ * ever; with it, recovering costs one retry per stable window, the same as a first-time failure.
+ */
+export const PET_LOAD_STABLE_MS = 60_000
+
+/**
  * The plan for a failed pet page load.
  * @param {{ attempt: number, maxAttempts?: number, retryDelayMs?: number }} options
  *   `attempt` is 1 for the first try and grows with each rebuild.

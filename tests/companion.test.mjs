@@ -24,7 +24,7 @@ import {
   petWindowOptions,
   selectionWindowOptions,
 } from '../src/companion-options.mjs'
-import { PET_LOAD_MAX_ATTEMPTS, PET_LOAD_RETRY_MS, petLoadFailure } from '../src/companion-lifecycle.mjs'
+import { PET_LOAD_MAX_ATTEMPTS, PET_LOAD_RETRY_MS, PET_LOAD_STABLE_MS, petLoadFailure } from '../src/companion-lifecycle.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const source = (relative) => readFileSync(join(here, '..', relative), 'utf8')
@@ -303,23 +303,9 @@ test('a pet page that never arrives drops its window, with one bounded rebuild',
   for (const attempt of [1, 2, 99, Number.NaN]) assert.equal(petLoadFailure({ attempt }).destroyWindow, true)
 })
 
-test('the shell drops a failed pet window and reports it, instead of leaving it hidden', () => {
-  const window = source('src/companion-window.mjs')
-  assert.match(window, /import \{ petLoadFailure \} from '\.\/companion-lifecycle\.mjs'/u)
-  // Both ways the page can fail to show take the same path: the load rejects, or the renderer dies.
-  assert.match(window, /try \{\s*\n\s*await win\.loadURL\(url\)/u, 'the load is awaited inside a try')
-  assert.match(window, /catch \(error\) \{\s*\n\s*this\.#failShow\(win, url, error\)/u, 'a rejected load is handled')
-  assert.match(window, /catch \(error\) \{\s*\n\s*this\.#failShow\(existing, url, error\)/u, 'so is re-pointing an existing window')
-  assert.match(window, /on\('render-process-gone'/u, 'a dead renderer is not left looking hosted')
-  assert.match(window, /#failShow\(win, url, new Error\(/u)
-  // Dropping the window is what makes `isHosted` false again, so DSH's page brings its orb back.
-  assert.match(window, /if \(this\.#window === win\) this\.#window = null\s*\n\s*if \(!win\.isDestroyed\(\)\) win\.destroy\(\)/u)
-  assert.match(window, /get isHosted\(\) \{\s*\n\s*return this\.window !== null/u)
-  // The rebuild is scheduled once and cancelled when the shell shows the pet again or leaves.
-  assert.match(window, /const plan = petLoadFailure\(\{ attempt: this\.#attempt \}\)/u)
-  assert.match(window, /if \(!plan\.retry \|\| this\.#origin === undefined\) return/u)
-  assert.match(window, /setTimeout\(\(\) => \{[\s\S]{0,200}void this\.show\(this\.#origin\)/u, 'the retry asks for the page again')
-  assert.match(window, /#stopRetry\(\)/u)
-  assert.match(window, /clearTimeout\(this\.#retryTimer\)/u)
-  assert.match(window, /this\.#stopRetry\(\)\s*\n\s*this\.#origin = origin/u, 'a fresh show cancels a pending rebuild')
+test('a window that kept working is the only thing that earns a new retry budget', () => {
+  // The rules themselves are exercised against a stand-in for Electron in
+  // tests/companion-window.test.mjs; here only the constant that gates them.
+  assert.equal(PET_LOAD_STABLE_MS, 60_000)
+  assert.ok(PET_LOAD_STABLE_MS > PET_LOAD_RETRY_MS, 'recovering must take longer than the retry pause')
 })
