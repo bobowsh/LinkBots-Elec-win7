@@ -54,6 +54,58 @@ contextBridge.exposeInMainWorld('linkbot', {
 })
 
 // ---------------------------------------------------------------------------------------------
+// The desktop companion's native bridge.
+//
+// The pet is a window of its own (see src/companion-window.mjs), so the page inside it needs
+// exactly what a web page cannot do: move that window, let the pointer through everywhere except
+// the orb, capture the screen, and bring the DSH window back. Everything is allow-listed here;
+// the page never sees ipcRenderer itself.
+const COMPANION_PET_PATH = '/dsh-desktop-companion/pet-window'
+
+function isPetWindowPage() {
+  try {
+    return typeof location !== 'undefined'
+      && typeof location.pathname === 'string'
+      && location.pathname.endsWith(COMPANION_PET_PATH)
+  } catch {
+    return false
+  }
+}
+
+contextBridge.exposeInMainWorld('linkbotCompanion', {
+  /** This page is the standalone pet window, not DSH's own page. */
+  petWindow: isPetWindowPage(),
+  /** Whether the shell currently hosts the pet window (the DSH page asks before drawing its own orb). */
+  isPetHosted: async () => {
+    try {
+      const answer = await ipcRenderer.invoke('companion:status')
+      return answer != null && (answer.petHosted === true || answer.petWindow === true)
+    } catch {
+      return false
+    }
+  },
+  /** Move the pet window by a pointer delta while the orb is dragged. */
+  moveBy: (dx, dy) => { ipcRenderer.send('companion:move', { dx: Number(dx) || 0, dy: Number(dy) || 0 }) },
+  /** false = the pointer goes through the window (nothing of the pet is under it). */
+  setInteractive: (interactive) => { ipcRenderer.send('companion:set-interactive', interactive === true) },
+  /** Hide the pet, capture the screen, crop the dragged rectangle; null when the user cancels. */
+  captureScreenshot: () => ipcRenderer.invoke('companion:capture'),
+  /** Restore, show and focus the DSH window. */
+  openMainWindow: () => { ipcRenderer.send('companion:open-main') },
+  /**
+   * Whether the pointer is inside the pet window's box. The window is click-through and Windows
+   * stops sending the page moves once the pointer is outside it, so the shell polls the cursor and
+   * reports the crossing. Returns an unsubscribe function.
+   */
+  onCursorInside: (handler) => {
+    if (typeof handler !== 'function') return () => {}
+    const listener = (_event, inside) => { handler(inside === true) }
+    ipcRenderer.on('companion:cursor-inside', listener)
+    return () => { ipcRenderer.removeListener('companion:cursor-inside', listener) }
+  },
+})
+
+// ---------------------------------------------------------------------------------------------
 // Windows caption integration.
 //
 // The window is frameless and the native caption buttons are drawn in a transparent overlay over
@@ -66,7 +118,9 @@ contextBridge.exposeInMainWorld('linkbot', {
 // This block is guarded for the plain page context: the unit test loads this file in a bare VM to
 // inspect the exposed bridges, where `document`/`window`/`process` do not exist.
 if (typeof document !== 'undefined' && typeof window !== 'undefined'
-    && typeof process !== 'undefined' && process.platform === 'win32') {
+    && typeof process !== 'undefined' && process.platform === 'win32'
+    // The pet window has no caption row of its own: DSH's titlebar markers are for the DSH page.
+    && !isPetWindowPage()) {
   const TITLEBAR_HEIGHT = 40
   const DRAG_REGION_ID = 'linkbots-drag-region'
 

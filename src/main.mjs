@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path'
 import { writeConsole, writeError } from './console.mjs'
 import { HostProcess, hostEnvironment, redact } from './host-process.mjs'
 import { hostPort } from './host-port.mjs'
+import { CompanionWindow, registerDisplayMediaHandler } from './companion-window.mjs'
 import { resolveLocations, writeLocations } from './locations.mjs'
 import { hostLog } from './logs.mjs'
 import { ensureProfile } from './profile.mjs'
@@ -73,6 +74,9 @@ function titleBarOverlay(isDark) {
 
 /** @type {BrowserWindow | undefined} */
 let mainWindow
+/** The desktop pet's own window: it stays on screen while the DSH window is minimized. */
+/** @type {CompanionWindow | undefined} */
+let companion
 /** @type {HostProcess | undefined} */
 let host
 /** The Host's loopback origin once it is ready. */
@@ -146,19 +150,32 @@ function createWindow() {
 // cookie; later ones use the plain address, which that cookie carries.
 async function connect(win) {
   if (origin === undefined) return
-  if (hostReady) { await win.loadURL(`${origin}/`); return }
+  if (hostReady) { await win.loadURL(`${origin}/`); await showCompanion(); return }
   if (await hostCookie()) {
     hostReady = true
     await win.loadURL(`${origin}/`)
+    await showCompanion()
     return
   }
   if (launchUrl !== undefined && !tokenSpent) {
     tokenSpent = true
     await win.loadURL(launchUrl)
     hostReady = true
+    await showCompanion()
     return
   }
   await win.loadURL(`${origin}/`)
+  await showCompanion()
+}
+
+/** Show the pet window once the Host serves the page it loads. */
+async function showCompanion() {
+  if (companion === undefined || origin === undefined) return
+  try {
+    await companion.show(origin)
+  } catch (error) {
+    writeError(error)
+  }
 }
 
 async function hostCookie() {
@@ -170,6 +187,14 @@ async function hostCookie() {
     writeError(error)
     return false
   }
+}
+
+/** Bring the DSH window back, as the pet's launcher asks: restore, show, focus. */
+function focusMainWindow() {
+  if (mainWindow === undefined || mainWindow.isDestroyed()) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
 }
 
 /** The runtime this install ships, or a message naming what is missing. */
@@ -250,6 +275,8 @@ async function restart() {
   launchUrl = undefined
   tokenSpent = false
   hostReady = false
+  // The pet window loads a Host page: it goes away with the old Host and comes back with the new one.
+  companion?.destroy()
   if (mainWindow !== undefined && !mainWindow.isDestroyed()) await mainWindow.loadFile(bootPage)
   await start()
 }
@@ -346,7 +373,18 @@ if (!gotSingleInstanceLock && userDataWritable()) {
       mainWindow.setTitleBarOverlay(titleBarOverlay(isDark === true))
     })
 
+    // Without a display-media handler the page's own getDisplayMedia throws NotSupportedError,
+    // which is exactly what made the companion's screenshot button do nothing in this shell.
+    registerDisplayMediaHandler(session.defaultSession)
+    companion = new CompanionWindow({
+      preload: join(SOURCE_DIR, 'preload.cjs'),
+      positionFile: join(app.getPath('userData'), 'companion-window.json'),
+    })
+    companion.onOpenMain(() => { focusMainWindow() })
+
     mainWindow = createWindow()
+    // Closing the DSH window closes the pet with it: this shell is one app, not a tray resident.
+    mainWindow.on('closed', () => { companion?.destroy() })
     await mainWindow.loadFile(bootPage)
     await start()
 
@@ -368,6 +406,7 @@ if (!gotSingleInstanceLock && userDataWritable()) {
     if (host === undefined) return
     event.preventDefault()
     quitting = true
+    companion?.destroy()
     void host.stop().finally(() => { app.exit(0) })
   })
 }
