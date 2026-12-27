@@ -157,9 +157,11 @@ export class CompanionWindow {
       const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
       const image = await captureDisplay(display)
       if (image === null) return null
-      const selection = await this.#selectRegion(display, image)
-      if (selection === null) return null
-      const crop = cropRectForSelection(selection, display.size, image.getSize())
+      const region = await this.#selectRegion(display, image)
+      if (region === null) return null
+      // The page draws the frame at its own size and reports the drag in those
+      // coordinates, so the crop is mapped through the window, not the display.
+      const crop = cropRectForSelection(region.selection, region.view, image.getSize())
       if (crop === null) return null
       const cropped = image.crop(crop)
       const dataUrl = cropped.toDataURL()
@@ -181,12 +183,22 @@ export class CompanionWindow {
       preload: join(dirname(this.#preload), SELECTION_PRELOAD),
     }))
     win.setAlwaysOnTop(true, 'screen-saver')
+    // Windows clamps a new window to the work area, so a display with a taskbar
+    // would lose its bottom strip: the frame is stretched into a shorter page and
+    // the area under the taskbar can never be picked. A window of its own may
+    // cover the whole display, so set the box again once it exists.
+    win.setBounds(display.bounds)
+    const view = () => {
+      if (win.isDestroyed()) return { width: display.size.width, height: display.size.height }
+      const [width, height] = win.getContentSize()
+      return { width, height }
+    }
     const result = new Promise((resolve) => {
       let settled = false
       const finish = (value) => {
         if (settled) return
         settled = true
-        resolve(value)
+        resolve(value === null ? null : { selection: value, view: view() })
       }
       const handler = (event, value) => {
         if (event.sender !== win.webContents) return
@@ -203,10 +215,11 @@ export class CompanionWindow {
         finish(rect)
       }
       win.webContents.once('did-finish-load', () => {
+        const page = view()
         win.webContents.send(IPC.SelectionFrame, {
           dataUrl: image.toDataURL(),
-          width: display.size.width,
-          height: display.size.height,
+          width: page.width,
+          height: page.height,
         })
       })
       ipcMain.on(IPC.SelectionDone, handler)

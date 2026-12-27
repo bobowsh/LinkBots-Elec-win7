@@ -66,6 +66,20 @@ test('a selection that runs off the display is clamped, and a click is not a sel
   assert.equal(cropRectForSelection({ x: 0, y: 0, width: 10, height: 10 }, { width: 0, height: 0 }, display), null)
 })
 
+test('the crop follows the page the user dragged on, not the display it came from', () => {
+  // A window that ended up shorter than its display (a taskbar takes the rest)
+  // still maps one-to-one with what the user saw, instead of a stretched frame.
+  const image = { width: 1920, height: 1200 }
+  assert.deepEqual(
+    cropRectForSelection({ x: 0, y: 0, width: 1536, height: 912 }, { width: 1536, height: 912 }, image),
+    { x: 0, y: 0, width: 1920, height: 1200 },
+  )
+  assert.deepEqual(
+    cropRectForSelection({ x: 300, y: 500, width: 300, height: 160 }, { width: 1536, height: 912 }, image),
+    { x: 375, y: 657, width: 375, height: 212 },
+  )
+})
+
 test('the pet window sits in the work area corner and never leaves it', () => {
   const workArea = { x: 0, y: 0, width: 1920, height: 1040 }
   assert.deepEqual(petWindowBounds(workArea, PET_WINDOW_SIZE), { x: 1548, y: 568, width: 360, height: 460 })
@@ -230,6 +244,11 @@ test('the shell registers the display-media handler and keeps the pet alive acro
   assert.match(window, /pet\.hide\(\)/u, 'the pet is out of the shot')
   assert.match(window, /image\.crop\(crop\)/u)
   assert.match(window, /setIgnoreMouseEvents\(true, \{ forward: true \}\)/u)
+  // Windows clamps a new window to the work area; the selection window must cover
+  // the display again, and the crop must go through the page's own size.
+  assert.match(window, /win\.setBounds\(display\.bounds\)/u, 'the selection window covers the whole display')
+  assert.match(window, /cropRectForSelection\(region\.selection, region\.view/u, 'the crop maps through the page')
+  assert.doesNotMatch(window, /cropRectForSelection\(selection, display\.size/u, 'not through the display it came from')
 })
 
 test('the companion IPC channels are the ones the page and the shell agree on', () => {
