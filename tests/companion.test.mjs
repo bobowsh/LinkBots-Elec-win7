@@ -24,6 +24,7 @@ import {
   petWindowOptions,
   selectionWindowOptions,
 } from '../src/companion-options.mjs'
+import { PET_LOAD_MAX_ATTEMPTS, PET_LOAD_RETRY_MS, PET_LOAD_STABLE_MS, petLoadFailure } from '../src/companion-lifecycle.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const source = (relative) => readFileSync(join(here, '..', relative), 'utf8')
@@ -283,4 +284,28 @@ test('the companion IPC channels are the ones the page and the shell agree on', 
     'companion:selection-done',
     'companion:cursor-inside',
   ])
+})
+
+test('a pet page that never arrives drops its window, with one bounded rebuild', () => {
+  // The first try gets one rebuild, so a Host that is still starting its plugins still ends up with
+  // a pet; a second failure stops, and DSH's own page keeps drawing the orb.
+  assert.equal(PET_LOAD_MAX_ATTEMPTS, 2)
+  assert.equal(PET_LOAD_RETRY_MS, 10_000)
+  assert.deepEqual(petLoadFailure({ attempt: 1 }), { destroyWindow: true, attempts: 1, retry: true, retryDelayMs: 10_000 })
+  assert.deepEqual(petLoadFailure({ attempt: 2 }), { destroyWindow: true, attempts: 2, retry: false, retryDelayMs: 10_000 })
+  assert.equal(petLoadFailure({ attempt: 3 }).retry, false, 'a broken page is not retried forever')
+  // A missing or nonsensical counter behaves like the first try instead of never retrying.
+  assert.equal(petLoadFailure({ attempt: Number.NaN }).attempts, 1)
+  assert.equal(petLoadFailure({ attempt: 0 }).retry, true)
+  assert.equal(petLoadFailure({ attempt: -5 }).attempts, 1)
+  assert.equal(petLoadFailure({ attempt: 1.9 }).attempts, 1)
+  // The window is always dropped, whatever the counters say.
+  for (const attempt of [1, 2, 99, Number.NaN]) assert.equal(petLoadFailure({ attempt }).destroyWindow, true)
+})
+
+test('a window that kept working is the only thing that earns a new retry budget', () => {
+  // The rules themselves are exercised against a stand-in for Electron in
+  // tests/companion-window.test.mjs; here only the constant that gates them.
+  assert.equal(PET_LOAD_STABLE_MS, 60_000)
+  assert.ok(PET_LOAD_STABLE_MS > PET_LOAD_RETRY_MS, 'recovering must take longer than the retry pause')
 })

@@ -20,6 +20,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { writeError } from './console.mjs'
 import { clampWindowBounds, cropRectForSelection, cursorInsideBounds, petWindowBounds, selectionRect } from './companion-screenshot.mjs'
+import { PET_LOAD_STABLE_MS, petLoadFailure } from './companion-lifecycle.mjs'
 import {
   COMPANION_IPC as IPC,
   PET_PAGE_PATH,
@@ -73,6 +74,10 @@ export class CompanionWindow {
   #registered = false
   #cursorTimer = null
   #cursorInside = true
+  #origin
+  #attempt = 0
+  #retryTimer = null
+  #settleTimer = null
 
   constructor({ preload, positionFile }) {
     this.#preload = preload
@@ -100,18 +105,27 @@ export class CompanionWindow {
    */
   async show(origin) {
     if (origin === undefined || origin === '') return
+    this.#stopRetry()
+    this.#stopSettle()
+    this.#origin = origin
     const url = `${origin}${PET_PAGE_PATH}`
     this.registerIpc()
     const existing = this.window
     if (existing !== null) {
-      if (existing.webContents.getURL() !== url) await existing.loadURL(url)
-      if (!existing.isVisible()) existing.showInactive()
-      this.#trackCursor()
+      try {
+        if (existing.webContents.getURL() !== url) await existing.loadURL(url)
+        if (!existing.isVisible()) existing.showInactive()
+        this.#trackCursor()
+        this.#settle(existing)
+      } catch (error) {
+        this.#failShow(existing, url, error)
+      }
       return
     }
     const bounds = this.#restoreBounds()
     const win = new BrowserWindow(petWindowOptions({ preload: this.#preload, bounds }))
     this.#window = win
+    this.#attempt += 1
     // Above ordinary windows even when another app goes full screen.
     win.setAlwaysOnTop(true, 'floating')
     win.setVisibleOnAllWorkspaces(true)
@@ -127,14 +141,81 @@ export class CompanionWindow {
     win.webContents.on('did-fail-load', (_event, code, description) => {
       writeError(new Error(`桌宠页面加载失败（${code} ${description}）：${url}`))
     })
+    // A renderer that dies leaves a window that exists, shows nothing, and still reports itself as
+    // hosted: DSH's page would hide its own orb and the pet would be gone from both places.
+    win.webContents.on('render-process-gone', (_event, details) => {
+      // A window this shell already replaced or dropped is not a failure of the current one.
+      if (this.#window !== win) return
+      this.#stopTrackingCursor()
+      this.#failShow(win, url, new Error(`桌宠页面渲染进程异常退出（${details.reason} ${details.exitCode}）：${url}`))
+    })
     try {
       await win.loadURL(url)
+      if (win.isDestroyed()) return
       win.showInactive()
       this.#rememberPosition(win)
       this.#trackCursor()
+      this.#settle(win)
     } catch (error) {
-      writeError(error)
+      this.#failShow(win, url, error)
     }
+  }
+
+  /**
+   * The page of a pet window never arrived, or its renderer died: drop the window so `isHosted`
+   * turns false and DSH's page draws its own orb again, and rebuild once after a pause.
+   * @param {BrowserWindow} win
+   * @param {string} url
+   * @param {unknown} error
+   */
+  #failShow(win, url, error) {
+    writeError(error instanceof Error ? error : new Error(String(error)))
+    // Only a window the shell still owns may ask for a rebuild: a load that was in flight when the
+    // window was destroyed (app leaving, Host restart) must not bring a new pet window into being.
+    const owned = this.#window === win
+    if (owned) {
+      this.#window = null
+      this.#stopSettle()
+    }
+    if (!win.isDestroyed()) win.destroy()
+    if (!owned || this.#origin === undefined) return
+    const plan = petLoadFailure({ attempt: this.#attempt })
+    if (!plan.retry) return
+    writeError(new Error(`桌宠窗口 ${Math.round(plan.retryDelayMs / 1000)} 秒后重建：${url}`))
+    this.#stopRetry()
+    this.#retryTimer = setTimeout(() => {
+      this.#retryTimer = null
+      void this.show(this.#origin).catch((failure) => { writeError(failure) })
+    }, plan.retryDelayMs)
+  }
+
+  /**
+   * Stop counting failures once the window has kept working for a while. A page that loads and then
+   * crashes a second later is still a failure of the same attempt; one that worked for a minute has
+   * earned the next failure its own retry.
+   * @param {BrowserWindow} win
+   */
+  #settle(win) {
+    this.#stopSettle()
+    this.#settleTimer = setTimeout(() => {
+      this.#settleTimer = null
+      if (this.#window === win) this.#attempt = 0
+    }, PET_LOAD_STABLE_MS)
+    // A pending "it worked" note is not a reason to keep the process alive.
+    this.#settleTimer.unref?.()
+  }
+
+  #stopSettle() {
+    if (this.#settleTimer === null) return
+    clearTimeout(this.#settleTimer)
+    this.#settleTimer = null
+  }
+
+  /** Cancel the pending rebuild; a later show() (Host restart) starts over. */
+  #stopRetry() {
+    if (this.#retryTimer === null) return
+    clearTimeout(this.#retryTimer)
+    this.#retryTimer = null
   }
 
   hide() {
@@ -145,6 +226,9 @@ export class CompanionWindow {
 
   destroy() {
     this.#destroying = true
+    this.#stopRetry()
+    this.#stopSettle()
+    this.#attempt = 0
     this.#stopTrackingCursor()
     const win = this.window
     this.#window = null
