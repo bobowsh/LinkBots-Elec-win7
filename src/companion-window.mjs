@@ -1,0 +1,309 @@
+// The desktop companion's native window, and the screen capture behind its
+// screenshot action.
+//
+// Why a window of its own: DSH's web interface lives in one BrowserWindow, so a
+// pet drawn inside that page disappears the moment the user minimizes it. A
+// separate frameless, transparent, always-on-top window keeps the pet on the
+// desktop with DSH minimized. The page it shows is the companion plugin's own
+// (/dsh-desktop-companion/pet-window), so the orb, the hover launcher, the quick
+// answer panel and the orb's menu are the same interface DSH shows in its
+// overlay; the shell adds only what a web page cannot do: moving the window,
+// letting pointer input through, and capturing the screen.
+//
+// Screenshot follows LobsterAI's original flow (E:\dsbot-work\LobsterAI
+// src/main/desktopCompanion/companionScreenshot.ts): hide the pet window,
+// capture the whole screen with desktopCapturer at full resolution, show a
+// full-screen selection window, crop what the user dragged, and give the image
+// back to the page. Escape or a click without a drag cancels.
+import { BrowserWindow, desktopCapturer, ipcMain, screen, session } from 'electron'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { writeError } from './console.mjs'
+import { clampWindowBounds, cropRectForSelection, petWindowBounds, selectionRect } from './companion-screenshot.mjs'
+import {
+  COMPANION_IPC as IPC,
+  PET_PAGE_PATH,
+  PET_WINDOW_SIZE,
+  SELECTION_PAGE,
+  SELECTION_PRELOAD,
+  petWindowOptions,
+  selectionWindowOptions,
+} from './companion-options.mjs'
+
+/** Let the pet leave the screen before it is captured, as the original does. */
+const HIDE_BEFORE_CAPTURE_MS = 220
+
+const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
+
+/**
+ * Electron refuses `getDisplayMedia` outright ("NotSupportedError") unless the
+ * session has a display-media handler. The page is what DSH's own screenshot
+ * fallback uses, so register it for the session every window shares.
+ */
+export function registerDisplayMediaHandler(target = session.defaultSession) {
+  target.setDisplayMediaRequestHandler(async (_request, callback) => {
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen'] })
+      const primary = sources[0]
+      callback(primary === undefined ? {} : { video: primary })
+    } catch (error) {
+      writeError(error)
+      callback({})
+    }
+  }, { useSystemPicker: false })
+}
+
+/**
+ * The pet window, its IPC, and the screenshot round trip.
+ *
+ * The window is created once the Host is up (it loads a Host page), survives
+ * minimizing the DSH window, and is destroyed when the app leaves or the DSH
+ * window closes.
+ */
+export class CompanionWindow {
+  #window = null
+  #preload
+  #positionFile
+  #openMain = () => {}
+  #destroying = false
+  #capturing = false
+  #registered = false
+
+  constructor({ preload, positionFile }) {
+    this.#preload = preload
+    this.#positionFile = positionFile
+  }
+
+  /** The live BrowserWindow, or null. */
+  get window() {
+    return this.#window === null || this.#window.isDestroyed() ? null : this.#window
+  }
+
+  /** Whether the pet window exists right now; the DSH page hides its own orb then. */
+  get isHosted() {
+    return this.window !== null
+  }
+
+  /** What the DSH page does when the user asks to open it from the pet's launcher. */
+  onOpenMain(handler) {
+    this.#openMain = handler
+  }
+
+  /**
+   * Show the pet window at the Host origin. Safe to call again after a Host
+   * restart: an existing window is pointed at the new address.
+   */
+  async show(origin) {
+    if (origin === undefined || origin === '') return
+    const url = `${origin}${PET_PAGE_PATH}`
+    this.registerIpc()
+    const existing = this.window
+    if (existing !== null) {
+      if (existing.webContents.getURL() !== url) await existing.loadURL(url)
+      if (!existing.isVisible()) existing.showInactive()
+      return
+    }
+    const bounds = this.#restoreBounds()
+    const win = new BrowserWindow(petWindowOptions({ preload: this.#preload, bounds }))
+    this.#window = win
+    // Above ordinary windows even when another app goes full screen.
+    win.setAlwaysOnTop(true, 'floating')
+    win.setVisibleOnAllWorkspaces(true)
+    win.on('closed', () => {
+      if (this.#window === win) this.#window = null
+    })
+    win.webContents.on('did-finish-load', () => {
+      // The page starts click-through: only the orb and the cards take the pointer.
+      win.setIgnoreMouseEvents(true, { forward: true })
+      this.#rememberPosition(win)
+    })
+    win.webContents.on('did-fail-load', (_event, code, description) => {
+      writeError(new Error(`桌宠页面加载失败（${code} ${description}）：${url}`))
+    })
+    try {
+      await win.loadURL(url)
+      win.showInactive()
+      this.#rememberPosition(win)
+    } catch (error) {
+      writeError(error)
+    }
+  }
+
+  hide() {
+    const win = this.window
+    if (win !== null) win.hide()
+  }
+
+  destroy() {
+    this.#destroying = true
+    const win = this.window
+    this.#window = null
+    if (win !== null) win.destroy()
+    this.#destroying = false
+  }
+
+  /**
+   * Capture the screen and return what the user selected, as a JPEG data URL.
+   * `null` means the user canceled, which is not an error.
+   */
+  async captureScreenshot() {
+    if (this.#capturing) return null
+    this.#capturing = true
+    const pet = this.window
+    const wasVisible = pet !== null && pet.isVisible()
+    if (pet !== null) pet.hide()
+    try {
+      await delay(HIDE_BEFORE_CAPTURE_MS)
+      const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+      const image = await captureDisplay(display)
+      if (image === null) return null
+      const selection = await this.#selectRegion(display, image)
+      if (selection === null) return null
+      const crop = cropRectForSelection(selection, display.size, image.getSize())
+      if (crop === null) return null
+      const cropped = image.crop(crop)
+      const dataUrl = cropped.toDataURL()
+      if (!dataUrl || !dataUrl.startsWith('data:image/')) return null
+      return { dataUrl, width: crop.width, height: crop.height }
+    } catch (error) {
+      writeError(error)
+      return null
+    } finally {
+      this.#capturing = false
+      if (pet !== null && !pet.isDestroyed() && wasVisible) pet.showInactive()
+    }
+  }
+
+  /** The full-screen drag window; resolves the dragged rectangle or null. */
+  async #selectRegion(display, image) {
+    const win = new BrowserWindow(selectionWindowOptions({
+      bounds: display.bounds,
+      preload: join(dirname(this.#preload), SELECTION_PRELOAD),
+    }))
+    win.setAlwaysOnTop(true, 'screen-saver')
+    const result = new Promise((resolve) => {
+      let settled = false
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        resolve(value)
+      }
+      const handler = (event, value) => {
+        if (event.sender !== win.webContents) return
+        if (value === null || value === undefined) {
+          finish(null)
+          return
+        }
+        const rect = typeof value === 'object'
+          ? selectionRect(
+            { x: Number(value.x), y: Number(value.y) },
+            { x: Number(value.x) + Number(value.width), y: Number(value.y) + Number(value.height) },
+          )
+          : null
+        finish(rect)
+      }
+      win.webContents.once('did-finish-load', () => {
+        win.webContents.send(IPC.SelectionFrame, {
+          dataUrl: image.toDataURL(),
+          width: display.size.width,
+          height: display.size.height,
+        })
+      })
+      ipcMain.on(IPC.SelectionDone, handler)
+      const cleanup = () => { ipcMain.removeListener(IPC.SelectionDone, handler) }
+      win.once('closed', () => { cleanup(); finish(null) })
+      this.#selectionCleanup = () => { cleanup(); finish(null) }
+    })
+    try {
+      await win.loadFile(join(dirname(this.#preload), SELECTION_PAGE))
+      win.show()
+      win.focus()
+      return await result
+    } finally {
+      const cleanup = this.#selectionCleanup
+      this.#selectionCleanup = null
+      cleanup?.()
+      if (!win.isDestroyed()) win.destroy()
+    }
+  }
+
+  #selectionCleanup = null
+
+  /** IPC for the pet page and the DSH page, registered once per process. */
+  registerIpc() {
+    if (this.#registered) return
+    this.#registered = true
+    const fromCompanion = (event) => {
+      const win = this.window
+      return win !== null && event.sender === win.webContents
+    }
+    ipcMain.handle(IPC.Status, () => ({ petHosted: this.isHosted, petWindow: this.isHosted }))
+    ipcMain.handle(IPC.Capture, async (event) => {
+      if (!fromCompanion(event)) return null
+      return this.captureScreenshot()
+    })
+    ipcMain.on(IPC.Move, (event, value) => {
+      if (!fromCompanion(event) || !value || typeof value !== 'object') return
+      const win = this.window
+      if (win === null) return
+      const dx = Number(value.dx) || 0
+      const dy = Number(value.dy) || 0
+      const [x, y] = win.getPosition()
+      const workArea = screen.getDisplayMatching(win.getBounds()).workArea
+      const next = clampWindowBounds({ x: x + Math.round(dx), y: y + Math.round(dy), width: win.getBounds().width, height: win.getBounds().height }, workArea)
+      win.setPosition(next.x, next.y)
+    })
+    ipcMain.on(IPC.Interactive, (event, interactive) => {
+      if (!fromCompanion(event)) return
+      const win = this.window
+      if (win === null) return
+      win.setIgnoreMouseEvents(interactive !== true, { forward: true })
+    })
+    ipcMain.on(IPC.OpenMain, (event) => {
+      if (!fromCompanion(event)) return
+      this.#openMain()
+    })
+  }
+
+  #restoreBounds() {
+    const primary = screen.getPrimaryDisplay()
+    const fallback = petWindowBounds(primary.workArea, PET_WINDOW_SIZE)
+    try {
+      if (!existsSync(this.#positionFile)) return fallback
+      const stored = JSON.parse(readFileSync(this.#positionFile, 'utf8'))
+      if (![stored?.x, stored?.y].every(Number.isFinite)) return fallback
+      return clampWindowBounds({ x: stored.x, y: stored.y, width: fallback.width, height: fallback.height }, primary.workArea)
+    } catch (error) {
+      writeError(error)
+      return fallback
+    }
+  }
+
+  #rememberPosition(win) {
+    const remember = () => {
+      if (win.isDestroyed()) return
+      try {
+        const [x, y] = win.getPosition()
+        writeFileSync(this.#positionFile, `${JSON.stringify({ x, y })}\n`, 'utf8')
+      } catch (error) {
+        writeError(error)
+      }
+    }
+    win.on('moved', remember)
+    win.on('closed', remember)
+  }
+}
+
+/** One display's screen at full device resolution, or null. */
+async function captureDisplay(display) {
+  const width = Math.max(1, Math.round(display.size.width * display.scaleFactor))
+  const height = Math.max(1, Math.round(display.size.height * display.scaleFactor))
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width, height } })
+  if (sources.length === 0) return null
+  const match = sources.find((source) => String(source.display_id) === String(display.id)) ?? sources[0]
+  const image = match.thumbnail
+  if (image.isEmpty()) return null
+  return image
+}
+
+export { IPC as CompanionIpc, PET_WINDOW_SIZE }

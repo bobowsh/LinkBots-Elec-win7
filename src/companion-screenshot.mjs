@@ -1,0 +1,79 @@
+// The pure geometry of the companion's screenshot: the rectangle the user drags
+// on the full-screen selection window, and the crop of the captured screen that
+// it means. LobsterAI does the same two steps in
+// src/shared/desktopCompanion/screenshot.ts (MIT © 2026 NetEase Youdao); the
+// numbers differ only because Electron reports a display in DIP while the
+// captured image is in device pixels.
+
+/** A rectangle dragged on the selection window, in the display's own pixels. */
+export function selectionRect(start, end) {
+  const x = Math.min(start.x, end.x)
+  const y = Math.min(start.y, end.y)
+  return {
+    x,
+    y,
+    width: Math.abs(end.x - start.x),
+    height: Math.abs(end.y - start.y),
+  }
+}
+
+/** A drag shorter than this is a click, not a selection: the capture is canceled. */
+export const SELECTION_MIN_SIZE = 2
+
+/**
+ * The image rectangle for a selection on a display.
+ *
+ * @param {{x: number, y: number, width: number, height: number}} selection dragged area, display DIP
+ * @param {{width: number, height: number}} display the display's DIP size
+ * @param {{width: number, height: number}} image the captured image's pixel size
+ * @returns {{x: number, y: number, width: number, height: number} | null} null when nothing usable is selected
+ */
+export function cropRectForSelection(selection, display, image) {
+  if (!selection || ![selection.x, selection.y, selection.width, selection.height].every(Number.isFinite)) return null
+  if (!display || !image || display.width <= 0 || display.height <= 0 || image.width <= 0 || image.height <= 0) return null
+  const left = Math.max(0, selection.x)
+  const top = Math.max(0, selection.y)
+  const right = Math.min(display.width, selection.x + selection.width)
+  const bottom = Math.min(display.height, selection.y + selection.height)
+  if (right - left < SELECTION_MIN_SIZE || bottom - top < SELECTION_MIN_SIZE) return null
+  const scaleX = image.width / display.width
+  const scaleY = image.height / display.height
+  const x = Math.floor(left * scaleX)
+  const y = Math.floor(top * scaleY)
+  return {
+    x,
+    y,
+    width: Math.max(SELECTION_MIN_SIZE, Math.ceil(right * scaleX) - x),
+    height: Math.max(SELECTION_MIN_SIZE, Math.ceil(bottom * scaleY) - y),
+  }
+}
+
+/**
+ * The pet window's box: a fixed panel whose bottom-right corner sits the given
+ * margin inside the work area, so the orb inside it lands where a desktop pet
+ * belongs and the cards that open above it stay on screen.
+ */
+export function petWindowBounds(workArea, size = { width: 360, height: 460 }, margin = 12) {
+  const width = Math.min(size.width, workArea.width)
+  const height = Math.min(size.height, workArea.height)
+  return {
+    x: Math.round(workArea.x + workArea.width - width - margin),
+    y: Math.round(workArea.y + workArea.height - height - margin),
+    width: Math.round(width),
+    height: Math.round(height),
+  }
+}
+
+/** Keep a moved window's box inside the work area it belongs to. */
+export function clampWindowBounds(bounds, workArea) {
+  const width = Math.min(bounds.width, workArea.width)
+  const height = Math.min(bounds.height, workArea.height)
+  const maxX = workArea.x + workArea.width - width
+  const maxY = workArea.y + workArea.height - height
+  return {
+    x: Math.round(Math.min(Math.max(bounds.x, workArea.x), maxX)),
+    y: Math.round(Math.min(Math.max(bounds.y, workArea.y), maxY)),
+    width: Math.round(width),
+    height: Math.round(height),
+  }
+}

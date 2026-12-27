@@ -38,6 +38,23 @@ Electron 主进程 (src/main.mjs)
 
 与 LinkBots 的差别只在「Host 用哪个 Node」：这边用运行时里自带的那份 Win7 补丁 `node.exe`（Node 24.22.3 源码 + dsh-win7 的 7 个补丁编译），而不是 Electron 自身的 Node 模式。
 
+### 桌宠（desktop companion）
+
+桌面伴侣是 `bobowsh/dsh-desktop-companion` 插件；壳这边只补浏览器做不到的四件事（issue #14：
+
+- `src/companion-window.mjs`：一个**独立的** `BrowserWindow`（无边框、透明、`alwaysOnTop`、`skipTaskbar`、`type: 'toolbar'`、无 parent）
+  加载插件页 `http://127.0.0.1:<port>/dsh-desktop-companion/pet-window`。因为它不是主窗口的子窗口，DSH 主窗口最小化后桌宠仍留在桌面；
+  位置持久化在 `<userData>\companion-window.json`。关掉主窗口或退出应用时一起销毁，不留后台常驻。
+- **点穿**：窗口默认 `setIgnoreMouseEvents(true, { forward: true })`，页面按指针是否落在 orb/卡片上调用 `setInteractive()` 切换，
+  透明区域不抢鼠标。
+- **原生截屏**：`companion:capture` → 隐藏桌宠窗 → `desktopCapturer.getSources({ types: ['screen'] })` 按设备像素抓全屏 →
+  全屏选区窗（`src/companion-selection.html`，拖框、Esc/右键取消、<2px 视为点击取消）→ `cropRectForSelection` 换算裁剪 → 把
+  data URL 交回页面。选区窗用自己的 preload（`companion-selection-preload.cjs`），页面保持 sandbox。
+- **`setDisplayMediaRequestHandler`**：原来没注册，页面内 `getDisplayMedia` 直接抛 `NotSupportedError`（截屏按钮没反应的根因）；
+  现在 `session.defaultSession` 上注册一次，插件在无壳桥时也能用浏览器回退路径截屏。
+- **桥**：`src/preload.cjs` 只暴露 `window.linkbotCompanion`（`petWindow`、`isPetHosted()`、`moveBy`、`setInteractive`、
+  `captureScreenshot`、`openMainWindow`），由主进程按 sender 校验，页面拿不到 `ipcRenderer`。唤起主窗口走 `restore()` + `show()` + `focus()`。
+
 ## 系统要求
 
 - Windows 7 SP1 **x64**（32 位与无 SP1 均不支持）
