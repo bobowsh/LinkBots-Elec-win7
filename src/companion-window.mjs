@@ -482,7 +482,8 @@ export class CompanionWindow {
   #rememberPosition(win) {
     const remember = () => { this.#rememberBounds(win) }
     win.on('moved', remember)
-    win.on('resized', remember)
+    // No 'resized' listener: the window is not user-resizable, so the only size
+    // changes are the ones resizeForPanel() makes, and it saves the box itself.
     win.on('closed', remember)
   }
 }
