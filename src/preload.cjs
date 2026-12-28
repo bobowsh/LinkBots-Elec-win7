@@ -114,6 +114,22 @@ contextBridge.exposeInMainWorld('linkbotCompanion', {
     ipcRenderer.on('companion:cursor-inside', listener)
     return () => { ipcRenderer.removeListener('companion:cursor-inside', listener) }
   },
+  /**
+   * Quiet mode is on or off. The shell hides the pet window and shows the tray icon while it is
+   * on, so the orb is not merely invisible but gone from the desktop.
+   */
+  setSnoozed: (snoozed) => { ipcRenderer.send('companion:set-snoozed', snoozed === true) },
+  /**
+   * Told when the user double-clicks the tray icon to bring the pet back. The page owns quiet
+   * mode, so it ends the snooze itself; the shell then shows the window. Returns an unsubscribe
+   * function.
+   */
+  onTrayWake: (handler) => {
+    if (typeof handler !== 'function') return () => {}
+    const listener = () => { handler() }
+    ipcRenderer.on('companion:tray-wake', listener)
+    return () => { ipcRenderer.removeListener('companion:tray-wake', listener) }
+  },
 })
 
 // ---------------------------------------------------------------------------------------------

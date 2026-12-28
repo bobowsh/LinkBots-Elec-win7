@@ -22,6 +22,8 @@ export const COMPANION_IPC = {
   Interactive: 'companion:set-interactive',
   Capture: 'companion:capture',
   OpenMain: 'companion:open-main',
+  Snoozed: 'companion:set-snoozed',
+  TrayWake: 'companion:tray-wake',
   SelectionFrame: 'companion:selection-frame',
   SelectionDone: 'companion:selection-done',
   CursorInside: 'companion:cursor-inside',

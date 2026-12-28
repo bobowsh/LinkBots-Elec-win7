@@ -173,11 +173,15 @@ test('the pet page and the DSH page both get the companion bridge, told apart by
     const exposed = {}
     const sent = []
     const invoked = []
+    const listeners = []
     const electron = {
       contextBridge: { exposeInMainWorld: (name, value) => { exposed[name] = value } },
       ipcRenderer: {
-        on: () => {},
-        removeListener: () => {},
+        on: (channel, listener) => { listeners.push({ channel, listener }) },
+        removeListener: (channel, listener) => {
+          const at = listeners.findIndex((entry) => entry.channel === channel && entry.listener === listener)
+          if (at >= 0) listeners.splice(at, 1)
+        },
         send: (channel, value) => { sent.push({ channel, value }) },
         invoke: async (channel, value) => { invoked.push({ channel, value }); return { petHosted: true } },
       },
@@ -189,7 +193,7 @@ test('the pet page and the DSH page both get the companion bridge, told apart by
       if (id !== 'electron') throw new Error(`preload required an unexpected module: ${id}`)
       return electron
     }, { exports: {} }, {})
-    return { exposed, sent, invoked }
+    return { exposed, sent, invoked, listeners }
   }
 
   const pet = run(PET_PAGE_PATH)
@@ -214,6 +218,21 @@ test('the pet page and the DSH page both get the companion bridge, told apart by
   assert.deepEqual(sent(), { channel: COMPANION_IPC.PanelSize, value: { width: 500, height: 400 } }, 'nonsense sizes are dropped')
   pet.exposed.linkbotCompanion.openMainWindow()
   assert.deepEqual(sent(), { channel: COMPANION_IPC.OpenMain, value: null })
+  // Quiet mode: the page reports it, and the shell answers with the window and the tray icon.
+  pet.exposed.linkbotCompanion.setSnoozed(true)
+  assert.deepEqual(sent(), { channel: COMPANION_IPC.Snoozed, value: true })
+  pet.exposed.linkbotCompanion.setSnoozed('yes')
+  assert.deepEqual(sent(), { channel: COMPANION_IPC.Snoozed, value: false }, 'only a true value means quiet')
+  // The tray's double click reaches the page, which is where quiet mode is ended.
+  const woken = []
+  const unsubscribe = pet.exposed.linkbotCompanion.onTrayWake(() => { woken.push('wake') })
+  const trayWake = pet.listeners.filter((entry) => entry.channel === COMPANION_IPC.TrayWake)
+  assert.equal(trayWake.length, 1)
+  trayWake[0].listener()
+  assert.deepEqual(woken, ['wake'])
+  unsubscribe()
+  assert.equal(pet.listeners.filter((entry) => entry.channel === COMPANION_IPC.TrayWake).length, 0, 'and it can be dropped')
+  assert.equal(typeof pet.exposed.linkbotCompanion.onTrayWake(undefined), 'function', 'a missing handler is not an error')
   assert.equal(typeof pet.exposed.linkbotCompanion.captureScreenshot, 'function')
 
   const dsh = run('/')
@@ -319,6 +338,8 @@ test('the companion IPC channels are the ones the page and the shell agree on', 
     'companion:set-interactive',
     'companion:capture',
     'companion:open-main',
+    'companion:set-snoozed',
+    'companion:tray-wake',
     'companion:selection-frame',
     'companion:selection-done',
     'companion:cursor-inside',
@@ -347,4 +368,32 @@ test('a window that kept working is the only thing that earns a new retry budget
   // tests/companion-window.test.mjs; here only the constant that gates them.
   assert.equal(PET_LOAD_STABLE_MS, 60_000)
   assert.ok(PET_LOAD_STABLE_MS > PET_LOAD_RETRY_MS, 'recovering must take longer than the retry pause')
+})
+
+test('the shell asks before closing and can keep running in the tray', () => {
+  const main = source('src/main.mjs')
+  // The close button asks; the question itself is in window-policy.mjs.
+  assert.match(main, /win\.on\('close', \(event\) => \{\s*\n\s*if \(quitRequested\) return\s*\n\s*event\.preventDefault\(\)/u)
+  assert.match(main, /await dialog\.showMessageBox\(win, CLOSE_PROMPT\)/u)
+  assert.match(main, /closePromptOpen/u, 'a fast double click on X must not stack questions')
+  assert.match(main, /const action = closePromptAction\(answer\.response\)/u)
+  // "Minimize to the tray" hides the window: minimize() would leave a taskbar button behind.
+  assert.match(main, /mainHidden = true\s*\n\s*win\.hide\(\)/u)
+  assert.doesNotMatch(main, /win\.minimize\(\)/u, 'the tray holds a hidden window, not a minimized one')
+
+  // One tray icon stands for both windows, and it disappears with the last one.
+  assert.match(main, /tray = new Tray\(trayIconPath\(\)\)/u)
+  assert.match(main, /tray\.on\('double-click', restoreFromTray\)/u)
+  assert.match(main, /tray\.setContextMenu\(Menu\.buildFromTemplate\(trayMenuTemplate\(state\)\)\)/u)
+  assert.match(main, /if \(!trayNeeded\(state\)\)/u)
+  assert.match(main, /tray\.displayBalloon\(/u, 'the first trip to the tray says where the program went')
+  assert.match(main, /if \(!balloonShown\)/u, 'and only the first one does')
+  assert.match(main, /const plan = restoreOnDoubleClick\(shellTrayState\(\)\)/u)
+  assert.match(main, /companion\.onSnoozedChange\(\(\) => \{ refreshTray\(\) \}\)/u)
+
+  // A hidden window is invisible to focus() alone, so a second start has to show it.
+  assert.match(main, /if \(!mainWindow\.isVisible\(\)\) mainWindow\.show\(\)/u)
+  // Every real exit goes through quitRequested, so the close question is not asked on the way out.
+  assert.match(main, /function quitFromTray\(\) \{\s*\n\s*quitRequested = true/u)
+  assert.match(main, /app\.on\('before-quit', \(event\) => \{\s*\n\s*quitRequested = true/u)
 })

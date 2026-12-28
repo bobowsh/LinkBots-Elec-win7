@@ -34,11 +34,12 @@ class WebContents extends EventEmitter {
     this.win = win
     this.url = ''
     this.destroyed = false
+    this.sent = []
   }
 
   getURL() { return this.url }
   isDestroyed() { return this.destroyed }
-  send() {}
+  send(channel, payload) { this.sent.push({ channel, payload }) }
   setIgnoreMouseEvents() {}
   executeJavaScript() { return Promise.resolve(null) }
   setWindowOpenHandler(handler) { this.windowOpenHandler = handler }
@@ -431,4 +432,82 @@ test('the link guard follows the Host to its new address, and logs a browser tha
     process.stderr.write = original
   }
   assert.equal(errors.some(line => line.includes('cannot open')), true, 'the rejection is logged, not swallowed')
+})
+
+test('quiet mode takes the pet window off the desktop and says so once per change', async (t) => {
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  assert.equal(win.isVisible(), true)
+  assert.equal(pet.isSnoozed, false)
+
+  const changes = []
+  pet.onSnoozedChange(() => { changes.push(pet.isSnoozed) })
+  const setSnoozed = control.onHandlers.get('companion:set-snoozed')
+  assert.equal(typeof setSnoozed, 'function', 'the page can report quiet mode')
+
+  setSnoozed({ sender: win.webContents }, true)
+  assert.equal(pet.isSnoozed, true)
+  assert.equal(win.isVisible(), false, 'a quiet orb is gone, not only invisible inside its window')
+  assert.deepEqual(changes, [true], 'the shell is told so it can show the tray icon')
+
+  // The page repeats the state on every render; only a change is reported.
+  setSnoozed({ sender: win.webContents }, true)
+  assert.deepEqual(changes, [true])
+
+  setSnoozed({ sender: win.webContents }, false)
+  assert.equal(pet.isSnoozed, false)
+  assert.equal(win.isVisible(), true, 'and it comes back when the page ends quiet mode')
+  assert.deepEqual(changes, [true, false])
+
+  // Another page cannot take the pet off the desktop.
+  setSnoozed({ sender: {} }, true)
+  assert.equal(pet.isSnoozed, false)
+  setSnoozed({ sender: win.webContents }, 'yes')
+  assert.equal(pet.isSnoozed, false, 'only a true value means quiet')
+})
+
+test('a tray double click asks the page to wake, and a page that is gone cannot be woken', async (t) => {
+  const pet = newPet(t)
+  assert.equal(pet.wakeFromTray(), false, 'there is no page before the window exists')
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  control.onHandlers.get('companion:set-snoozed')({ sender: win.webContents }, true)
+
+  assert.equal(pet.wakeFromTray(), true)
+  assert.deepEqual(win.webContents.sent.at(-1), { channel: 'companion:tray-wake', payload: undefined })
+
+  // Quiet mode ends in the page, which then reports it: the window comes back on that report.
+  control.onHandlers.get('companion:set-snoozed')({ sender: win.webContents }, false)
+  assert.equal(pet.isSnoozed, false)
+  assert.equal(win.isVisible(), true)
+})
+
+test('a pet window that is gone is not quiet any more, so the tray icon can go with it', async (t) => {
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  const changes = []
+  pet.onSnoozedChange(() => { changes.push(pet.isSnoozed) })
+  control.onHandlers.get('companion:set-snoozed')({ sender: win.webContents }, true)
+  assert.equal(pet.isSnoozed, true)
+
+  win.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  assert.equal(pet.isSnoozed, false, 'a dead window has no quiet mode to come back from')
+  assert.deepEqual(changes, [true, false])
+  assert.equal(pet.wakeFromTray(), false)
+})
+
+test('a page that loads again after a Host restart does not reappear while it is quiet', async (t) => {
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  control.onHandlers.get('companion:set-snoozed')({ sender: win.webContents }, true)
+  assert.equal(win.isVisible(), false)
+
+  // The new Host serves the same page again: the state the shell already knows keeps it hidden
+  // until that page says otherwise.
+  await pet.show(ORIGIN)
+  assert.equal(win.isVisible(), false, 'the window is reused, and stays off the desktop')
+  assert.equal(pet.isSnoozed, true)
 })
