@@ -15,7 +15,7 @@
 // capture the whole screen with desktopCapturer at full resolution, show a
 // full-screen selection window, crop what the user dragged, and give the image
 // back to the page. Escape or a click without a drag cancels.
-import { BrowserWindow, desktopCapturer, ipcMain, screen, session } from 'electron'
+import { BrowserWindow, desktopCapturer, ipcMain, screen, session, shell } from 'electron'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { writeError } from './console.mjs'
@@ -45,6 +45,39 @@ const HIDE_BEFORE_CAPTURE_MS = 220
 const CURSOR_POLL_MS = 100
 
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
+
+/**
+ * A link inside the pet page must never open anything in this shell.
+ *
+ * The pet window is frameless, transparent, always-on-top, skipped in the
+ * taskbar, and carries the `linkbotCompanion` preload. A window it opens would
+ * inherit all of that and look like a stray desktop surface. Electron's default
+ * is to open it, so every window-open request is denied and http(s) links go to
+ * the user's browser instead; navigating the pet page away from its own origin
+ * is refused the same way.
+ *
+ * Exported so a test can drive it with a stand-in for `webContents`.
+ */
+export function guardPetWindowLinks(webContents, origin, openExternal) {
+  const openInBrowser = (url) => {
+    if (!URL.canParse(url)) return
+    if (!/^https?:$/u.test(new URL(url).protocol)) return
+    try {
+      openExternal(url)
+    } catch (error) {
+      writeError(error)
+    }
+  }
+  webContents.on('will-navigate', (event, url) => {
+    if (URL.canParse(url) && new URL(url).origin === origin) return
+    event.preventDefault()
+    openInBrowser(url)
+  })
+  webContents.setWindowOpenHandler(({ url }) => {
+    openInBrowser(url)
+    return { action: 'deny' }
+  })
+}
 
 /**
  * Electron refuses `getDisplayMedia` outright ("NotSupportedError") unless the
@@ -133,6 +166,9 @@ export class CompanionWindow {
     const win = new BrowserWindow(petWindowOptions({ preload: this.#preload, bounds }))
     this.#window = win
     this.#attempt += 1
+    // A quick answer may contain links: they open in the user's browser, and the
+    // pet page never gets a window of its own (it would inherit the preload).
+    guardPetWindowLinks(win.webContents, origin, (target) => { void shell.openExternal(target) })
     // Above ordinary windows even when another app goes full screen.
     win.setAlwaysOnTop(true, 'floating')
     win.setVisibleOnAllWorkspaces(true)
