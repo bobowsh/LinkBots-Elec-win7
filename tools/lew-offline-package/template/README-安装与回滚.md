@@ -34,6 +34,7 @@
   payload\plugin\              插件发布文件，保留相对插件根路径（@PLUGIN_COUNT@）
 ```
 
+@SOURCE_SECTION@
 壳文件：
 
 @SHELL_LIST@

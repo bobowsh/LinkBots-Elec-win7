@@ -4,6 +4,8 @@
 
 离线包**只替换文件**：不装运行时（WebView2 / Node / Electron）、不改图标、不改安装包、不联网。
 
+可用 `-IncludeSource` 另把两个仓库的**完整源码（含 `.git` 历史）**一起放进 `source\`，供内网查阅与重建；源码区**不参与安装**。
+
 ## 文件
 
 | 文件 | 用途 |
@@ -27,6 +29,33 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\lew-offline-package\Ne
   -OutDir       E:\导入目录
 ```
 
+带源码（`source\` 内含 `.git`）：
+
+```
+# 两个仓库各做一份干净克隆：HEAD 必须等于 change-set.json 的 tip，工作区干净
+git clone --single-branch --branch main https://github.com/bobowsh/LinkBots-Elec-win7.git <壳克隆>
+git clone --single-branch --branch main https://github.com/bobowsh/dsh-desktop-companion.git <插件克隆>
+
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\lew-offline-package\New-OfflinePackage.ps1 `
+  -ShellSource  <壳检出目录> `
+  -PluginSource <插件检出目录> `
+  -ShellRepo    <壳克隆> `
+  -PluginRepo   <插件克隆> `
+  -IncludeSource `
+  -OutDir       E:\导入目录
+```
+
+带源码时包内额外生成：
+
+| 文件 | 用途 |
+| --- | --- |
+| `source\<仓库目录名>\` | 完整源码 + `.git` 历史（克隆里 origin 指向 GitHub 公开 URL，无凭据） |
+| `source\SHA256SUMS-<仓库目录名>.txt` | 该仓（含 `.git`）的全量清单，排除 `.git\index`（git 索引缓存，首次 `git status` 会重写） |
+| `SOURCE-MANIFEST.md` | remote / 分支 / HEAD / 提交标题与时间 / status 与 fsck 证据 / 内网用法 |
+| `SHA256SUMS-ALL.txt` | 全包（含源码区与 `.git`）的清单 |
+
+根目录 `SHA256SUMS` 仍只列安装相关文件——安装脚本第 1 步只校验这些，源码多大都不影响安装速度。
+
 生成器会：核对每个文件 sha256 与 `change-set.json` 一致（不一致即失败，避免打错版本）→ 写 `payload\shell\`、`payload\plugin\`、`payload-manifest.tsv`、`install.ps1`、`install.cmd`、`README-安装与回滚.md`、`SHA256SUMS` → 打 zip 并打印 zip 的 sha256 与大小。
 
 ## 自检（打包机，不碰真实安装）
@@ -45,6 +74,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <假根>\data\backups\deploy
 ```
 
 假根最小结构：`app\resources\app\{package.json,src\}`、`app\factory\plugins\dsh-desktop-companion\`、`data\profiles\linkbot\node_modules\dsh-desktop-companion\`。用「升级前」的文件填进去才能看到 `replace` 与 `add` 两种状态。
+
+带源码的包同样按上面三步验；另外解压后要核对：两个 `source\<repo>` 的 `git rev-parse --short HEAD` 等于 change-set 的 tip、`git status --porcelain` 为空、`git fsck --full` 退出码 0，且安装后目标根里**没有** `source\`。
 
 `-AllowAnyRoot` 只给自检用：默认安装根必须像 LinkBots 安装目录，且会拒绝盘符根、包自身目录、`dsbot-work` 工具/沙箱目录。
 
