@@ -24,6 +24,8 @@ export const control = {
   loadBehaviour: null,
   handlers: new Map(),
   onHandlers: new Map(),
+  openedExternal: [],
+  openExternalOutcome: 'resolve',
 }
 
 class WebContents extends EventEmitter {
@@ -39,6 +41,7 @@ class WebContents extends EventEmitter {
   send() {}
   setIgnoreMouseEvents() {}
   executeJavaScript() { return Promise.resolve(null) }
+  setWindowOpenHandler(handler) { this.windowOpenHandler = handler }
 
   loadURL(url) {
     if (this.destroyed) return Promise.reject(new Error('Object has been destroyed'))
@@ -116,6 +119,15 @@ export const session = {
 }
 
 export const desktopCapturer = { getSources: async () => [] }
+
+export const shell = {
+  openExternal(url) {
+    control.openedExternal.push(url)
+    return control.openExternalOutcome === 'reject'
+      ? Promise.reject(new Error('cannot open ' + url))
+      : Promise.resolve()
+  },
+}
 
 export const ipcMain = {
   handle(channel, handler) { control.handlers.set(channel, handler) },
@@ -350,4 +362,73 @@ test('the next start puts the base window where the pet was, never a remembered 
   await third.show(ORIGIN)
   assert.deepEqual(control.windows[0].getBounds(), { x: 300, y: 200, width: 360, height: 460 })
   await rm(positionFile, { force: true })
+})
+
+test('a link in the quick-answer card opens in the browser, never as a window of this shell', async (t) => {
+  control.openedExternal.length = 0
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  const contents = win.webContents
+  assert.equal(typeof contents.windowOpenHandler, 'function', 'the pet page cannot open windows on its own')
+  assert.equal(contents.listenerCount('will-navigate'), 1, 'and it cannot navigate away from its own origin')
+
+  const opened = contents.windowOpenHandler({ url: 'https://example.com/xihu' })
+  assert.deepEqual(opened, { action: 'deny' }, 'an http(s) link is not a new Electron window')
+  assert.deepEqual(control.openedExternal, ['https://example.com/xihu'], 'it goes to the system browser')
+
+  // Anything that is not http(s) is refused without being handed to the OS.
+  assert.deepEqual(contents.windowOpenHandler({ url: 'javascript:alert(1)' }), { action: 'deny' })
+  assert.deepEqual(contents.windowOpenHandler({ url: 'file:///C:/Windows/System32/calc.exe' }), { action: 'deny' })
+  assert.deepEqual(contents.windowOpenHandler({ url: 'not a url' }), { action: 'deny' })
+  assert.deepEqual(control.openedExternal, ['https://example.com/xihu'], 'only the http(s) link left the app')
+
+  // Navigating the pet page itself is fine; going anywhere else is not.
+  const ownUrl = `${ORIGIN}/dsh-desktop-companion/pet-window`
+  let prevented = 0
+  const own = { preventDefault() { prevented += 1 } }
+  contents.emit('will-navigate', own, ownUrl)
+  assert.equal(prevented, 0, 'the pet page may reload itself')
+  contents.emit('will-navigate', own, 'https://example.com/elsewhere')
+  assert.equal(prevented, 1, 'an outside link is not loaded into the pet window')
+  assert.deepEqual(control.openedExternal.at(-1), 'https://example.com/elsewhere', 'it opens in the browser instead')
+  contents.emit('will-navigate', own, 'file:///C:/Windows/System32/calc.exe')
+  assert.equal(prevented, 2, 'a local file is refused too')
+  assert.equal(control.openedExternal.length, 2, 'and never handed to the OS')
+})
+
+test('the link guard follows the Host to its new address, and logs a browser that refuses to open', async (t) => {
+  control.openedExternal.length = 0
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  const contents = win.webContents
+
+  // The Host restarts on another port: the same window is pointed at the new origin.
+  const movedOrigin = 'http://127.0.0.1:10'
+  await pet.show(movedOrigin)
+  assert.equal(control.windows.length, 1, 'the window is reused, not rebuilt')
+  assert.equal(contents.getURL(), `${movedOrigin}/dsh-desktop-companion/pet-window`)
+
+  let prevented = 0
+  const event = { preventDefault() { prevented += 1 } }
+  contents.emit('will-navigate', event, `${movedOrigin}/dsh-desktop-companion/pet-window`)
+  assert.equal(prevented, 0, 'the guard follows the new origin instead of pinning the old one')
+  contents.emit('will-navigate', event, `${ORIGIN}/dsh-desktop-companion/pet-window`)
+  assert.equal(prevented, 1, 'the address the window has left is no longer "own"')
+
+  // A browser that cannot be started must not become a silent unhandled rejection.
+  // writeError() goes to stderr, so watch that stream rather than console.
+  const errors = []
+  const original = process.stderr.write
+  process.stderr.write = (chunk) => { errors.push(String(chunk)); return true }
+  try {
+    control.openExternalOutcome = 'reject'
+    contents.windowOpenHandler({ url: 'https://example.com/cannot-open' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+  } finally {
+    control.openExternalOutcome = 'resolve'
+    process.stderr.write = original
+  }
+  assert.equal(errors.some(line => line.includes('cannot open')), true, 'the rejection is logged, not swallowed')
 })
