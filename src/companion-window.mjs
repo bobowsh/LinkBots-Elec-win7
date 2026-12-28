@@ -44,6 +44,9 @@ const HIDE_BEFORE_CAPTURE_MS = 220
 /** How often the shell asks Windows where the pointer is, for the launcher's leave rule. */
 const CURSOR_POLL_MS = 100
 
+/** How long the page gets to answer a tray wake before the shell ends quiet mode itself. */
+const WAKE_FALLBACK_MS = 1500
+
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
 /**
@@ -119,6 +122,7 @@ export class CompanionWindow {
   #openMain = () => {}
   #onSnoozedChange = () => {}
   #snoozed = false
+  #wakeFallback = null
   #destroying = false
   #capturing = false
   #registered = false
@@ -206,7 +210,6 @@ export class CompanionWindow {
     win.on('closed', () => {
       this.#stopTrackingCursor()
       if (this.#window === win) this.#window = null
-      this.#dropSnooze()
     })
     win.webContents.on('did-finish-load', () => {
       // The page starts click-through: only the orb and the cards take the pointer.
@@ -257,10 +260,17 @@ export class CompanionWindow {
       this.#stopSettle()
     }
     if (!win.isDestroyed()) win.destroy()
-    this.#dropSnooze()
-    if (!owned || this.#origin === undefined) return
+    if (!owned || this.#origin === undefined) {
+      this.#dropSnooze()
+      return
+    }
     const plan = petLoadFailure({ attempt: this.#attempt })
-    if (!plan.retry) return
+    // A retry is coming: the pet is gone for a moment, not for good, so quiet mode (and the tray
+    // icon that stands for it) waits for the rebuilt page instead of flashing the orb back.
+    if (!plan.retry) {
+      this.#dropSnooze()
+      return
+    }
     writeError(new Error(`桌宠窗口 ${Math.round(plan.retryDelayMs / 1000)} 秒后重建：${url}`))
     this.#stopRetry()
     this.#retryTimer = setTimeout(() => {
@@ -314,6 +324,7 @@ export class CompanionWindow {
   #applySnoozed(value) {
     const next = value === true
     if (next === this.#snoozed) return
+    this.#stopWakeFallback()
     this.#snoozed = next
     const win = this.window
     if (win !== null) {
@@ -328,9 +339,18 @@ export class CompanionWindow {
     this.#onSnoozedChange()
   }
 
-  /** A window that is gone cannot be quiet: there is no page left to bring back. */
+  /**
+   * Quiet mode outlives a window on purpose: the state lives in the page's localStorage, so a pet
+   * window rebuilt after a Host restart — or dropped on the way out of the app — reports it again
+   * the moment it loads. Forgetting it here would put the orb back for a moment, then take it
+   * away again when the new page spoke up.
+   *
+   * The places that call this are the ones where the pet is really gone: its page never arrived
+   * and no rebuild is coming, or its renderer died for good.
+   */
   #dropSnooze() {
     if (!this.#snoozed) return
+    this.#stopWakeFallback()
     this.#snoozed = false
     this.#onSnoozedChange()
   }
@@ -346,11 +366,28 @@ export class CompanionWindow {
     const win = this.window
     if (win === null || win.webContents.isDestroyed()) return false
     win.webContents.send(IPC.TrayWake)
+    // A page that cannot answer — an older plugin without `onTrayWake`, a renderer that has not
+    // been noticed as dead yet — must not leave a tray icon that does nothing when it is clicked.
+    // The state lives in the page, but a window the shell can show is worth more than a stuck
+    // icon, and the page reports its own state again the next time it renders.
+    this.#stopWakeFallback()
+    this.#wakeFallback = setTimeout(() => {
+      this.#wakeFallback = null
+      if (this.#snoozed) this.#applySnoozed(false)
+    }, WAKE_FALLBACK_MS)
+    this.#wakeFallback.unref?.()
     return true
+  }
+
+  #stopWakeFallback() {
+    if (this.#wakeFallback === null) return
+    clearTimeout(this.#wakeFallback)
+    this.#wakeFallback = null
   }
 
   destroy() {
     this.#destroying = true
+    this.#stopWakeFallback()
     this.#stopRetry()
     this.#stopSettle()
     this.#attempt = 0
@@ -359,7 +396,6 @@ export class CompanionWindow {
     this.#window = null
     if (win !== null) win.destroy()
     this.#destroying = false
-    this.#dropSnooze()
   }
 
   /**

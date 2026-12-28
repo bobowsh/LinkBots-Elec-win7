@@ -143,6 +143,9 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // The window may sit in the tray for hours while the Host keeps working: DSH's page has to
+      // keep its timers and its streaming answer moving, not run them once a minute.
+      backgroundThrottling: false,
     },
   })
   if (process.platform === 'win32') win.setMenuBarVisibility(false)
@@ -166,6 +169,9 @@ function createWindow() {
     mainHidden = false
     refreshTray()
   })
+  // A flash is what a window that Windows would not bring forward has left: stop it once the
+  // window really has the user's attention again.
+  win.on('focus', () => { win.flashFrame(false) })
 
   // The window stays on the Host's origin; everything else is the user's browser. The boot page
   // (a file:// URL) is only reachable while no Host is running.
@@ -267,6 +273,9 @@ function refreshTray() {
       return
     }
     tray.on('double-click', restoreFromTray)
+    // Windows 11 keeps new tray icons in an overflow flyout that closes on the first click, so a
+    // double click inside it never happens: a single click has to bring the windows back too.
+    tray.on('click', restoreFromTray)
     if (!balloonShown) {
       balloonShown = true
       try {
@@ -334,8 +343,14 @@ function askBeforeClose(win) {
       }
       if (action === 'tray') {
         mainHidden = true
-        win.hide()
         refreshTray()
+        // Without a tray icon the user would have no way back: keep the window on screen instead
+        // of hiding it into nothing.
+        if (tray === undefined) {
+          mainHidden = false
+          return
+        }
+        win.hide()
       }
     } catch (error) {
       writeError(error)
@@ -501,6 +516,9 @@ if (!gotSingleInstanceLock && userDataWritable()) {
     // A window in the tray is hidden, and focus() on a hidden window shows nothing.
     if (!mainWindow.isVisible()) mainWindow.show()
     mainWindow.focus()
+    // Windows may refuse the foreground to a process the user did not just click into; the taskbar
+    // button then flashes, so a window that opened behind others is at least noticeable.
+    mainWindow.flashFrame(true)
     mainHidden = false
     refreshTray()
   })

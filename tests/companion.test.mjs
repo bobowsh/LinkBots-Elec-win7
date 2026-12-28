@@ -378,12 +378,17 @@ test('the shell asks before closing and can keep running in the tray', () => {
   assert.match(main, /closePromptOpen/u, 'a fast double click on X must not stack questions')
   assert.match(main, /const action = closePromptAction\(answer\.response\)/u)
   // "Minimize to the tray" hides the window: minimize() would leave a taskbar button behind.
-  assert.match(main, /mainHidden = true\s*\n\s*win\.hide\(\)/u)
+  assert.match(main, /mainHidden = true\s*\n\s*refreshTray\(\)/u, 'the icon exists before the window goes')
+  assert.match(main, /if \(tray === undefined\) \{\s*\n\s*mainHidden = false/u, 'and a tray that cannot be built keeps the window')
+  assert.match(main, /win\.hide\(\)/u)
   assert.doesNotMatch(main, /win\.minimize\(\)/u, 'the tray holds a hidden window, not a minimized one')
 
   // One tray icon stands for both windows, and it disappears with the last one.
   assert.match(main, /tray = new Tray\(trayIconPath\(\)\)/u)
   assert.match(main, /tray\.on\('double-click', restoreFromTray\)/u)
+  // Windows 11 hides new icons in an overflow flyout that closes on the first click, so a double
+  // click there never arrives: a single click must restore as well.
+  assert.match(main, /tray\.on\('click', restoreFromTray\)/u)
   assert.match(main, /tray\.setContextMenu\(Menu\.buildFromTemplate\(trayMenuTemplate\(state\)\)\)/u)
   assert.match(main, /if \(!trayNeeded\(state\)\)/u)
   assert.match(main, /tray\.displayBalloon\(/u, 'the first trip to the tray says where the program went')
@@ -393,6 +398,12 @@ test('the shell asks before closing and can keep running in the tray', () => {
 
   // A hidden window is invisible to focus() alone, so a second start has to show it.
   assert.match(main, /if \(!mainWindow\.isVisible\(\)\) mainWindow\.show\(\)/u)
+  // Windows can refuse the foreground to a process the user did not click into: the taskbar
+  // button flashes instead of the window opening silently behind everything.
+  assert.match(main, /mainWindow\.flashFrame\(true\)/u)
+  assert.match(main, /win\.on\('focus', \(\) => \{ win\.flashFrame\(false\) \}\)/u)
+  // A window in the tray is hidden, and timers must keep running while it is.
+  assert.match(main, /backgroundThrottling: false/u)
   // Every real exit goes through quitRequested, so the close question is not asked on the way out.
   assert.match(main, /function quitFromTray\(\) \{\s*\n\s*quitRequested = true/u)
   assert.match(main, /app\.on\('before-quit', \(event\) => \{\s*\n\s*quitRequested = true/u)
