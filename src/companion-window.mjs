@@ -44,6 +44,9 @@ const HIDE_BEFORE_CAPTURE_MS = 220
 /** How often the shell asks Windows where the pointer is, for the launcher's leave rule. */
 const CURSOR_POLL_MS = 100
 
+/** How long the page gets to answer a tray wake before the shell ends quiet mode itself. */
+const WAKE_FALLBACK_MS = 1500
+
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
 /**
@@ -117,6 +120,9 @@ export class CompanionWindow {
   #preload
   #positionFile
   #openMain = () => {}
+  #onSnoozedChange = () => {}
+  #snoozed = false
+  #wakeFallback = null
   #destroying = false
   #capturing = false
   #registered = false
@@ -148,6 +154,26 @@ export class CompanionWindow {
   }
 
   /**
+   * Whether the orb is in quiet mode.
+   *
+   * The page owns that state (it lives in the page's localStorage); the shell only learns it
+   * through `companion:set-snoozed` and keeps the window off the desktop while it is true.
+   */
+  get isSnoozed() {
+    return this.#snoozed
+  }
+
+  /**
+   * Told whenever quiet mode starts or stops, so the shell can show or drop the tray icon.
+   *
+   * The answer says whether the icon is there: returning `false` keeps the pet window on screen
+   * when it cannot be reached back from the notification area.
+   */
+  onSnoozedChange(handler) {
+    this.#onSnoozedChange = handler
+  }
+
+  /**
    * Show the pet window at the Host origin. Safe to call again after a Host
    * restart: an existing window is pointed at the new address.
    */
@@ -162,9 +188,16 @@ export class CompanionWindow {
     if (existing !== null) {
       try {
         if (existing.webContents.getURL() !== url) await existing.loadURL(url)
-        if (!existing.isVisible()) existing.showInactive()
-        this.#trackCursor()
-        this.#settle(existing)
+        // A page that comes back after a Host restart reports quiet mode again; until it does,
+        // the state the shell already knows is what keeps the window off the desktop.
+        if (this.#snoozed) {
+          existing.hide()
+          this.#stopTrackingCursor()
+        } else {
+          if (!existing.isVisible()) existing.showInactive()
+          this.#trackCursor()
+          this.#settle(existing)
+        }
       } catch (error) {
         this.#failShow(existing, url, error)
       }
@@ -203,10 +236,14 @@ export class CompanionWindow {
     try {
       await win.loadURL(url)
       if (win.isDestroyed()) return
-      win.showInactive()
       this.#rememberPosition(win)
-      this.#trackCursor()
-      this.#settle(win)
+      if (this.#snoozed) {
+        win.hide()
+      } else {
+        win.showInactive()
+        this.#trackCursor()
+        this.#settle(win)
+      }
     } catch (error) {
       this.#failShow(win, url, error)
     }
@@ -229,9 +266,21 @@ export class CompanionWindow {
       this.#stopSettle()
     }
     if (!win.isDestroyed()) win.destroy()
-    if (!owned || this.#origin === undefined) return
+    // A load that belonged to a window the shell has already replaced says nothing about the
+    // window it has now: dropping quiet mode here would take the tray icon away while the pet
+    // stays hidden behind it, with no page left that would report the state again.
+    if (!owned) return
+    if (this.#origin === undefined) {
+      this.#dropSnooze()
+      return
+    }
     const plan = petLoadFailure({ attempt: this.#attempt })
-    if (!plan.retry) return
+    // A retry is coming: the pet is gone for a moment, not for good, so quiet mode (and the tray
+    // icon that stands for it) waits for the rebuilt page instead of flashing the orb back.
+    if (!plan.retry) {
+      this.#dropSnooze()
+      return
+    }
     writeError(new Error(`桌宠窗口 ${Math.round(plan.retryDelayMs / 1000)} 秒后重建：${url}`))
     this.#stopRetry()
     this.#retryTimer = setTimeout(() => {
@@ -275,8 +324,82 @@ export class CompanionWindow {
     if (win !== null) win.hide()
   }
 
+  /**
+   * Record quiet mode and keep the window in step.
+   *
+   * Quiet mode hides the window rather than only stopping the page's drawing: a window that
+   * paints nothing still owns a slice of the desktop and still takes the pointer, and the point
+   * of the tray icon is that the pet is not there at all.
+   */
+  #applySnoozed(value) {
+    const next = value === true
+    if (next === this.#snoozed) return
+    this.#stopWakeFallback()
+    this.#snoozed = next
+    const win = this.window
+    // The shell answers with whether the tray icon exists. Hiding the pet without one would leave
+    // the user no way back, so it stays where it is (drawing nothing, as quiet mode always did)
+    // instead of disappearing into an icon that is not there.
+    const shellCanTakeIt = this.#onSnoozedChange() !== false
+    if (win === null || win.isDestroyed()) return
+    if (next) {
+      if (shellCanTakeIt) this.hide()
+      return
+    }
+    win.showInactive()
+    this.#trackCursor()
+    this.#settle(win)
+  }
+
+  /**
+   * Quiet mode outlives a window on purpose: the state lives in the page's localStorage, so a pet
+   * window rebuilt after a Host restart — or dropped on the way out of the app — reports it again
+   * the moment it loads. Forgetting it here would put the orb back for a moment, then take it
+   * away again when the new page spoke up.
+   *
+   * The places that call this are the ones where the pet is really gone: its page never arrived
+   * and no rebuild is coming, or its renderer died for good.
+   */
+  #dropSnooze() {
+    if (!this.#snoozed) return
+    this.#stopWakeFallback()
+    this.#snoozed = false
+    this.#onSnoozedChange()
+  }
+
+  /**
+   * Ask the page to come back from quiet mode, as a tray double click does.
+   *
+   * The page owns that state (it lives in the page's localStorage), so the page ends the snooze
+   * — state, timer and stored record — and this only says "the user wants you back". Without a
+   * live page there is nothing to wake; the caller restores the DSH window instead.
+   */
+  wakeFromTray() {
+    const win = this.window
+    if (win === null || win.webContents.isDestroyed()) return false
+    win.webContents.send(IPC.TrayWake)
+    // A page that cannot answer — an older plugin without `onTrayWake`, a renderer that has not
+    // been noticed as dead yet — must not leave a tray icon that does nothing when it is clicked.
+    // The state lives in the page, but a window the shell can show is worth more than a stuck
+    // icon, and the page reports its own state again the next time it renders.
+    this.#stopWakeFallback()
+    this.#wakeFallback = setTimeout(() => {
+      this.#wakeFallback = null
+      if (this.#snoozed) this.#applySnoozed(false)
+    }, WAKE_FALLBACK_MS)
+    this.#wakeFallback.unref?.()
+    return true
+  }
+
+  #stopWakeFallback() {
+    if (this.#wakeFallback === null) return
+    clearTimeout(this.#wakeFallback)
+    this.#wakeFallback = null
+  }
+
   destroy() {
     this.#destroying = true
+    this.#stopWakeFallback()
     this.#stopRetry()
     this.#stopSettle()
     this.#attempt = 0
@@ -452,6 +575,12 @@ export class CompanionWindow {
     ipcMain.on(IPC.OpenMain, (event) => {
       if (!fromCompanion(event)) return
       this.#openMain()
+    })
+    // Quiet mode only goes one way from here: the page says whether the orb is hidden, and the
+    // shell answers with the window and the tray icon. The page never asks for either directly.
+    ipcMain.on(IPC.Snoozed, (event, snoozed) => {
+      if (!fromCompanion(event)) return
+      this.#applySnoozed(snoozed)
     })
   }
 

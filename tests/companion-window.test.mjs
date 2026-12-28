@@ -34,11 +34,12 @@ class WebContents extends EventEmitter {
     this.win = win
     this.url = ''
     this.destroyed = false
+    this.sent = []
   }
 
   getURL() { return this.url }
   isDestroyed() { return this.destroyed }
-  send() {}
+  send(channel, payload) { this.sent.push({ channel, payload }) }
   setIgnoreMouseEvents() {}
   executeJavaScript() { return Promise.resolve(null) }
   setWindowOpenHandler(handler) { this.windowOpenHandler = handler }
@@ -431,4 +432,176 @@ test('the link guard follows the Host to its new address, and logs a browser tha
     process.stderr.write = original
   }
   assert.equal(errors.some(line => line.includes('cannot open')), true, 'the rejection is logged, not swallowed')
+})
+
+test('quiet mode takes the pet window off the desktop and says so once per change', async (t) => {
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  assert.equal(win.isVisible(), true)
+  assert.equal(pet.isSnoozed, false)
+
+  const changes = []
+  pet.onSnoozedChange(() => { changes.push(pet.isSnoozed) })
+  const setSnoozed = control.onHandlers.get('companion:set-snoozed')
+  assert.equal(typeof setSnoozed, 'function', 'the page can report quiet mode')
+
+  setSnoozed({ sender: win.webContents }, true)
+  assert.equal(pet.isSnoozed, true)
+  assert.equal(win.isVisible(), false, 'a quiet orb is gone, not only invisible inside its window')
+  assert.deepEqual(changes, [true], 'the shell is told so it can show the tray icon')
+
+  // The page repeats the state on every render; only a change is reported.
+  setSnoozed({ sender: win.webContents }, true)
+  assert.deepEqual(changes, [true])
+
+  setSnoozed({ sender: win.webContents }, false)
+  assert.equal(pet.isSnoozed, false)
+  assert.equal(win.isVisible(), true, 'and it comes back when the page ends quiet mode')
+  assert.deepEqual(changes, [true, false])
+
+  // Another page cannot take the pet off the desktop.
+  setSnoozed({ sender: {} }, true)
+  assert.equal(pet.isSnoozed, false)
+  setSnoozed({ sender: win.webContents }, 'yes')
+  assert.equal(pet.isSnoozed, false, 'only a true value means quiet')
+})
+
+test('a tray double click asks the page to wake, and a page that is gone cannot be woken', async (t) => {
+  const pet = newPet(t)
+  assert.equal(pet.wakeFromTray(), false, 'there is no page before the window exists')
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  control.onHandlers.get('companion:set-snoozed')({ sender: win.webContents }, true)
+
+  assert.equal(pet.wakeFromTray(), true)
+  assert.deepEqual(win.webContents.sent.at(-1), { channel: 'companion:tray-wake', payload: undefined })
+
+  // Quiet mode ends in the page, which then reports it: the window comes back on that report.
+  control.onHandlers.get('companion:set-snoozed')({ sender: win.webContents }, false)
+  assert.equal(pet.isSnoozed, false)
+  assert.equal(win.isVisible(), true)
+})
+
+test('a pet window that will be rebuilt keeps quiet mode, and the tray icon waits for it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  const changes = []
+  pet.onSnoozedChange(() => { changes.push(pet.isSnoozed) })
+  control.onHandlers.get('companion:set-snoozed')({ sender: win.webContents }, true)
+  assert.equal(pet.isSnoozed, true)
+
+  // A renderer that dies has one rebuild coming: the pet is away for a moment, not for good, so
+  // the orb must not flash back on screen before the new page speaks up.
+  win.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  assert.equal(pet.isSnoozed, true, 'quiet mode survives the rebuild')
+  assert.deepEqual(changes, [true])
+  assert.equal(pet.wakeFromTray(), false)
+
+  // The rebuild arrives, reports the same quiet mode, and is hidden again.
+  t.mock.timers.tick(PET_LOAD_RETRY_MS)
+  await settle()
+  assert.equal(control.windows.length, 2)
+  assert.equal(control.windows[1].isVisible(), false, 'the rebuilt window is not shown')
+  assert.equal(pet.isSnoozed, true)
+
+  // The last attempt dies too: now there is no page left to come back, so the tray icon must go.
+  control.windows[1].webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  assert.equal(pet.isSnoozed, false, 'no page, no quiet mode')
+  assert.deepEqual(changes, [true, false])
+  assert.equal(pet.wakeFromTray(), false)
+})
+
+test('a tray wake the page never answers still puts the pet back', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  const changes = []
+  pet.onSnoozedChange(() => { changes.push(pet.isSnoozed) })
+  control.onHandlers.get('companion:set-snoozed')({ sender: win.webContents }, true)
+  assert.equal(win.isVisible(), false)
+
+  // An older plugin has no `onTrayWake`, or a stuck renderer never answers: the icon must not
+  // stay useless, so the shell ends quiet mode itself after a moment.
+  assert.equal(pet.wakeFromTray(), true)
+  t.mock.timers.tick(1500)
+  assert.equal(pet.isSnoozed, false)
+  assert.equal(win.isVisible(), true)
+  assert.deepEqual(changes, [true, false])
+})
+
+test('the quiet state outlives a window destroyed for a Host restart', async (t) => {
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  control.onHandlers.get('companion:set-snoozed')({ sender: control.windows[0].webContents }, true)
+  assert.equal(pet.isSnoozed, true)
+
+  // The Host restart destroys the pet window and builds it again; the page it loads carries the
+  // same stored snooze, so forgetting it here would show the orb for a moment on every restart.
+  pet.destroy()
+  assert.equal(pet.isSnoozed, true, 'the state belongs to the page, not to the window')
+})
+
+test('a page that loads again after a Host restart does not reappear while it is quiet', async (t) => {
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  control.onHandlers.get('companion:set-snoozed')({ sender: win.webContents }, true)
+  assert.equal(win.isVisible(), false)
+
+  // The new Host serves the same page again: the state the shell already knows keeps it hidden
+  // until that page says otherwise.
+  await pet.show(ORIGIN)
+  assert.equal(win.isVisible(), false, 'the window is reused, and stays off the desktop')
+  assert.equal(pet.isSnoozed, true)
+})
+
+test('a shell that cannot build the tray does not hide the pet into nothing', async (t) => {
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  const changes = []
+  // No icon, no hiding: the user would have no way back to a pet that is nowhere.
+  pet.onSnoozedChange(() => {
+    changes.push(pet.isSnoozed)
+    return false
+  })
+  control.onHandlers.get('companion:set-snoozed')({ sender: win.webContents }, true)
+  assert.equal(pet.isSnoozed, true)
+  // Quiet mode draws nothing on its own, so this is not about the orb being visible: the point is
+  // that the window is not hidden away behind a tray icon that does not exist.
+  assert.equal(win.isVisible(), true, 'the window is left as the page drew it')
+  assert.deepEqual(changes, [true], 'and the shell was still told, so it can try the icon')
+})
+
+test('a load that belonged to a replaced window does not end quiet mode', async (t) => {
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const first = control.windows[0]
+  pet.onSnoozedChange(() => {})
+  control.onHandlers.get('companion:set-snoozed')({ sender: first.webContents }, true)
+  assert.equal(pet.isSnoozed, true)
+
+  let rejectLoad
+  control.loadBehaviour = () => () => new Promise((_resolve, reject) => { rejectLoad = reject })
+  // Pointing the live window at a new address is what makes it load again, as a Host restart does.
+  const pending = pet.show('http://127.0.0.1:10')
+
+  // A Host restart drops the window while its page is still loading, and the pet is built anew.
+  pet.destroy()
+  control.loadBehaviour = null
+  await pet.show(ORIGIN)
+  const second = control.windows.at(-1)
+  assert.equal(control.windows.length, 2)
+  assert.equal(second.isVisible(), false, 'the new window is quiet too')
+
+  // The old load fails after its window is gone: that says nothing about the window there is now.
+  rejectLoad(new Error('ERR_ABORTED'))
+  await pending
+  assert.equal(pet.isSnoozed, true, 'quiet mode survives the stale failure')
+  assert.equal(second.isDestroyed(), false, 'and the window the shell owns is untouched')
+  assert.equal(second.isVisible(), false, 'it stays hidden while quiet mode lasts')
 })

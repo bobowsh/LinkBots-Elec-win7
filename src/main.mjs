@@ -5,7 +5,7 @@
 //  - the Host is the bundled Win7-patched node.exe running the DSH CLI, not Electron in Node mode;
 //  - the launch URL is read from the CLI's stdout, not an IPC channel;
 //  - user data stays beside the executable, where an unsigned app can always write on Win7.
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session, shell, Tray } from 'electron'
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { writeConsole, writeError } from './console.mjs'
@@ -15,6 +15,16 @@ import { CompanionWindow, registerDisplayMediaHandler } from './companion-window
 import { resolveLocations, writeLocations } from './locations.mjs'
 import { hostLog } from './logs.mjs'
 import { ensureProfile } from './profile.mjs'
+import {
+  CLOSE_PROMPT,
+  TRAY_BALLOON,
+  closePromptAction,
+  restoreOnDoubleClick,
+  trayMenuItems,
+  trayNeeded,
+  trayState,
+  trayTooltip,
+} from './window-policy.mjs'
 import {
   PROFILE_NAME,
   SOURCE_DIR,
@@ -89,6 +99,17 @@ let hostReady = false
 /** The start in progress, so a second request waits for it instead of starting a second Host. */
 let starting
 
+/** The DSH window is in the tray (hidden by the user's close answer, not merely minimized). */
+let mainHidden = false
+/** The tray icon, while something is tucked away. */
+let tray
+/** The "you will find it here" balloon is an introduction, not a per-close notice. */
+let balloonShown = false
+/** The user chose to leave: the close button must not ask again on the way out. */
+let quitRequested = false
+/** One close question at a time, however fast the button is pressed. */
+let closePromptOpen = false
+
 const status = (text) => {
   if (mainWindow !== undefined && !mainWindow.isDestroyed()) mainWindow.webContents.send('boot-status', { text })
 }
@@ -122,6 +143,9 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // The window may sit in the tray for hours while the Host keeps working: DSH's page has to
+      // keep its timers and its streaming answer moving, not run them once a minute.
+      backgroundThrottling: false,
     },
   })
   if (process.platform === 'win32') win.setMenuBarVisibility(false)
@@ -129,6 +153,25 @@ function createWindow() {
   // The loaded URL may carry the one-time launch token: it must not reach the console or the log.
   win.webContents.on('did-finish-load', () => { writeConsole('stdout', `${APP_NAME}: loaded ${redact(win.webContents.getURL())}\n`) })
   win.on('closed', () => { if (mainWindow === win) mainWindow = undefined })
+  // This shell may stay alive in the tray, so closing the window is a question: leave, or hide
+  // and keep running. `quitRequested` is set by every real exit path, and asking again on the way
+  // out would leave the process unable to end.
+  win.on('close', (event) => {
+    if (quitRequested) return
+    event.preventDefault()
+    askBeforeClose(win)
+  })
+  win.on('show', () => {
+    mainHidden = false
+    refreshTray()
+  })
+  win.on('restore', () => {
+    mainHidden = false
+    refreshTray()
+  })
+  // A flash is what a window that Windows would not bring forward has left: stop it once the
+  // window really has the user's attention again.
+  win.on('focus', () => { win.flashFrame(false) })
 
   // The window stays on the Host's origin; everything else is the user's browser. The boot page
   // (a file:// URL) is only reachable while no Host is running.
@@ -189,12 +232,147 @@ async function hostCookie() {
   }
 }
 
-/** Bring the DSH window back, as the pet's launcher asks: restore, show, focus. */
+/** Bring the DSH window back, as the pet's launcher or the tray asks: restore, show, focus. */
 function focusMainWindow() {
   if (mainWindow === undefined || mainWindow.isDestroyed()) return
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show()
   mainWindow.focus()
+  mainHidden = false
+  refreshTray()
+}
+
+/** Which windows the tray icon stands for right now. */
+function shellTrayState() {
+  return trayState({ mainHidden, petSnoozed: companion !== undefined && companion.isSnoozed })
+}
+
+/** The tray icon lives in src/, which the build copies into resources\app as it is. */
+function trayIconPath() {
+  return join(SOURCE_DIR, 'tray.ico')
+}
+
+/**
+ * Keep the tray icon in step with the windows: it exists while one of them is tucked away, and
+ * goes away (with the process still running) once both are back.
+ */
+function refreshTray() {
+  const state = shellTrayState()
+  if (!trayNeeded(state)) {
+    if (tray !== undefined) {
+      tray.destroy()
+      tray = undefined
+    }
+    return
+  }
+  if (tray === undefined) {
+    try {
+      tray = new Tray(trayIconPath())
+    } catch (error) {
+      writeError(error)
+      return
+    }
+    tray.on('double-click', restoreFromTray)
+    // Windows 11 keeps new tray icons in an overflow flyout that closes on the first click, so a
+    // double click inside it never happens: a single click has to bring the windows back too.
+    tray.on('click', restoreFromTray)
+    if (!balloonShown) {
+      balloonShown = true
+      try {
+        tray.displayBalloon({ ...TRAY_BALLOON, iconType: 'info' })
+      } catch (error) {
+        writeError(error)
+      }
+    }
+  }
+  tray.setToolTip(trayTooltip(state))
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state)))
+}
+
+/** The tray's own menu: bring a window back, or leave. Quiet mode is not on it. */
+function trayMenuTemplate(state) {
+  return trayMenuItems(state).map((item) => {
+    if (item.id === 'main') return { label: item.label, enabled: item.enabled, click: () => { focusMainWindow() } }
+    if (item.id === 'pet') {
+      return {
+        label: item.label,
+        enabled: item.enabled,
+        click: () => {
+          // Without a pet window to wake, the tray can only offer the DSH window.
+          if (companion === undefined || !companion.wakeFromTray()) focusMainWindow()
+        },
+      }
+    }
+    return { label: item.label, enabled: item.enabled, click: () => { quitFromTray() } }
+  })
+}
+
+/**
+ * A double click brings back everything that is away, not one of the two.
+ *
+ * Windows delivers a `click` for each half of a double click before the `double-click`, so both
+ * handlers fire in a burst. Coming back twice is harmless but the tray wake would be sent two or
+ * three times; the first answer is the one that counts.
+ */
+const RESTORE_DEBOUNCE_MS = 400
+let lastRestoreAt = 0
+
+function restoreFromTray() {
+  const now = Date.now()
+  const sinceLastRestore = now - lastRestoreAt
+  // A clock that jumped backwards makes that difference negative; it must not lock the icon.
+  if (sinceLastRestore >= 0 && sinceLastRestore < RESTORE_DEBOUNCE_MS) return
+  lastRestoreAt = now
+  const plan = restoreOnDoubleClick(shellTrayState())
+  if (plan.main) focusMainWindow()
+  // A pet window that is gone cannot be woken: the click still has to bring something back.
+  if (plan.pet && companion?.wakeFromTray() !== true) focusMainWindow()
+  refreshTray()
+}
+
+/** Leave on purpose: the status is recorded first so the close handler does not ask again. */
+function quitFromTray() {
+  quitRequested = true
+  if (tray !== undefined) {
+    tray.destroy()
+    tray = undefined
+  }
+  app.quit()
+}
+
+/**
+ * The DSH window's close button: ask whether this is a quit or a trip to the tray, and do what
+ * the answer says. A dismissed question (Escape, the box's own close button) leaves the window
+ * alone.
+ */
+function askBeforeClose(win) {
+  if (closePromptOpen) return
+  closePromptOpen = true
+  void (async () => {
+    try {
+      const answer = await dialog.showMessageBox(win, CLOSE_PROMPT)
+      const action = closePromptAction(answer.response)
+      if (action === 'quit') {
+        quitFromTray()
+        return
+      }
+      if (action === 'tray') {
+        mainHidden = true
+        refreshTray()
+        // Without a tray icon the user would have no way back: keep the window on screen instead
+        // of hiding it into nothing.
+        if (tray === undefined) {
+          mainHidden = false
+          return
+        }
+        win.hide()
+      }
+    } catch (error) {
+      writeError(error)
+    } finally {
+      closePromptOpen = false
+    }
+  })()
 }
 
 /** The runtime this install ships, or a message naming what is missing. */
@@ -350,7 +528,14 @@ if (!gotSingleInstanceLock && userDataWritable()) {
   app.on('second-instance', () => {
     if (mainWindow === undefined || mainWindow.isDestroyed()) return
     if (mainWindow.isMinimized()) mainWindow.restore()
+    // A window in the tray is hidden, and focus() on a hidden window shows nothing.
+    if (!mainWindow.isVisible()) mainWindow.show()
     mainWindow.focus()
+    // Windows may refuse the foreground to a process the user did not just click into; the taskbar
+    // button then flashes, so a window that opened behind others is at least noticeable.
+    mainWindow.flashFrame(true)
+    mainHidden = false
+    refreshTray()
   })
 
   app.whenReady().then(async () => {
@@ -381,6 +566,12 @@ if (!gotSingleInstanceLock && userDataWritable()) {
       positionFile: join(app.getPath('userData'), 'companion-window.json'),
     })
     companion.onOpenMain(() => { focusMainWindow() })
+    // Quiet mode owns the tray icon: the page says when it starts and ends. The answer says
+    // whether the icon exists, because a pet hidden without one would have no way back.
+    companion.onSnoozedChange(() => {
+      refreshTray()
+      return tray !== undefined
+    })
 
     mainWindow = createWindow()
     // Closing the DSH window closes the pet with it: this shell is one app, not a tray resident.
@@ -400,12 +591,22 @@ if (!gotSingleInstanceLock && userDataWritable()) {
 
   app.on('window-all-closed', () => { app.quit() })
   // The Host keeps DSH's data open: it is asked to shut down before the app leaves.
-  let quitting = false
+  // This flag is about the Host shutdown being under way; whether the *user* is leaving is
+  // `quitRequested`, which the close handler reads before it asks anything.
+  let stoppingHost = false
   app.on('before-quit', (event) => {
-    if (quitting) return
-    if (host === undefined) return
+    quitRequested = true
+    if (tray !== undefined) {
+      tray.destroy()
+      tray = undefined
+    }
+    if (stoppingHost) return
+    if (host === undefined) {
+      companion?.destroy()
+      return
+    }
     event.preventDefault()
-    quitting = true
+    stoppingHost = true
     companion?.destroy()
     void host.stop().finally(() => { app.exit(0) })
   })
