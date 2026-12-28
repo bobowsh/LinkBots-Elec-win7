@@ -85,8 +85,13 @@ test('the tooltip says what the icon is holding', () => {
   assert.match(trayTooltip({ mainHidden: true, petSnoozed: true }), /主窗口与桌宠都已收进托盘/u)
   assert.match(trayTooltip({ mainHidden: true, petSnoozed: false }), /主窗口在托盘里/u)
   assert.match(trayTooltip({ mainHidden: false, petSnoozed: true }), /免打扰中/u)
-  assert.match(TRAY_BALLOON.content, /双击图标恢复/u, 'the first notice says how to get it back')
+  assert.match(TRAY_BALLOON.content, /单击图标恢复/u, 'the first notice says how to get it back')
   assert.equal(TRAY_BALLOON.title, 'LinkBots')
+  // The text follows what the icon actually does: one click is enough, a double click too.
+  for (const state of [{ mainHidden: true, petSnoozed: true }, { mainHidden: true, petSnoozed: false }, { mainHidden: false, petSnoozed: true }]) {
+    assert.match(trayTooltip(state), /单击恢复/u)
+    assert.doesNotMatch(trayTooltip(state), /双击/u, 'a stale "double click" would send people clicking twice for nothing')
+  }
 })
 
 test('tray.ico is an icon the notification area can draw, in the sizes it asks for', () => {

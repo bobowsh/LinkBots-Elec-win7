@@ -559,7 +559,7 @@ test('a page that loads again after a Host restart does not reappear while it is
   assert.equal(pet.isSnoozed, true)
 })
 
-test('a shell that cannot build the tray leaves the pet window on screen', async (t) => {
+test('a shell that cannot build the tray does not hide the pet into nothing', async (t) => {
   const pet = newPet(t)
   await pet.show(ORIGIN)
   const win = control.windows[0]
@@ -571,7 +571,9 @@ test('a shell that cannot build the tray leaves the pet window on screen', async
   })
   control.onHandlers.get('companion:set-snoozed')({ sender: win.webContents }, true)
   assert.equal(pet.isSnoozed, true)
-  assert.equal(win.isVisible(), true, 'the window stays where the person can still see it')
+  // Quiet mode draws nothing on its own, so this is not about the orb being visible: the point is
+  // that the window is not hidden away behind a tray icon that does not exist.
+  assert.equal(win.isVisible(), true, 'the window is left as the page drew it')
   assert.deepEqual(changes, [true], 'and the shell was still told, so it can try the icon')
 })
 

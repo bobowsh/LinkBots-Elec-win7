@@ -396,7 +396,9 @@ test('the shell asks before closing and can keep running in the tray', () => {
   assert.match(main, /const plan = restoreOnDoubleClick\(shellTrayState\(\)\)/u)
   // One restore per burst: Windows sends a click for each half of a double click.
   assert.match(main, /const RESTORE_DEBOUNCE_MS = 400/u)
-  assert.match(main, /if \(now - lastRestoreAt < RESTORE_DEBOUNCE_MS\) return/u)
+  assert.match(main, /if \(sinceLastRestore >= 0 && sinceLastRestore < RESTORE_DEBOUNCE_MS\) return/u)
+  // A pet window that is gone cannot be woken, and a click that brings nothing back is a dead icon.
+  assert.match(main, /if \(plan\.pet && companion\?\.wakeFromTray\(\) !== true\) focusMainWindow\(\)/u)
   // The page's quiet mode is answered with whether the icon could be built: no icon, no hiding.
   assert.match(main, /onSnoozedChange\(\(\) => \{\s*\n\s*refreshTray\(\)\s*\n\s*return tray !== undefined/u)
 

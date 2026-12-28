@@ -319,11 +319,14 @@ let lastRestoreAt = 0
 
 function restoreFromTray() {
   const now = Date.now()
-  if (now - lastRestoreAt < RESTORE_DEBOUNCE_MS) return
+  const sinceLastRestore = now - lastRestoreAt
+  // A clock that jumped backwards makes that difference negative; it must not lock the icon.
+  if (sinceLastRestore >= 0 && sinceLastRestore < RESTORE_DEBOUNCE_MS) return
   lastRestoreAt = now
   const plan = restoreOnDoubleClick(shellTrayState())
   if (plan.main) focusMainWindow()
-  if (plan.pet) companion?.wakeFromTray()
+  // A pet window that is gone cannot be woken: the click still has to bring something back.
+  if (plan.pet && companion?.wakeFromTray() !== true) focusMainWindow()
   refreshTray()
 }
 

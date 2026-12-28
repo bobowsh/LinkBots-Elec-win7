@@ -9,7 +9,7 @@
 /** The icon's own label when it is first needed; shown once per process. */
 export const TRAY_BALLOON = {
   title: 'LinkBots',
-  content: '已收进托盘，双击图标恢复',
+  content: '已收进托盘，单击图标恢复',
 }
 
 /**
@@ -61,9 +61,9 @@ export function closePromptAction(response) {
 /** The tray tooltip, in the language the rest of the shell speaks. */
 export function trayTooltip(state) {
   const current = trayState(state)
-  if (current.mainHidden && current.petSnoozed) return 'LinkBots：主窗口与桌宠都已收进托盘，双击恢复'
-  if (current.mainHidden) return 'LinkBots：主窗口在托盘里，双击恢复'
-  return 'LinkBots 桌宠免打扰中，双击恢复'
+  if (current.mainHidden && current.petSnoozed) return 'LinkBots：主窗口与桌宠都已收进托盘，单击恢复'
+  if (current.mainHidden) return 'LinkBots：主窗口在托盘里，单击恢复'
+  return 'LinkBots 桌宠免打扰中，单击恢复'
 }
 
 /**
