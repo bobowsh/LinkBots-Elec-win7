@@ -25,6 +25,7 @@ export const control = {
   handlers: new Map(),
   onHandlers: new Map(),
   openedExternal: [],
+  openExternalOutcome: 'resolve',
 }
 
 class WebContents extends EventEmitter {
@@ -120,7 +121,12 @@ export const session = {
 export const desktopCapturer = { getSources: async () => [] }
 
 export const shell = {
-  openExternal(url) { control.openedExternal.push(url) },
+  openExternal(url) {
+    control.openedExternal.push(url)
+    return control.openExternalOutcome === 'reject'
+      ? Promise.reject(new Error('cannot open ' + url))
+      : Promise.resolve()
+  },
 }
 
 export const ipcMain = {
@@ -389,4 +395,40 @@ test('a link in the quick-answer card opens in the browser, never as a window of
   contents.emit('will-navigate', own, 'file:///C:/Windows/System32/calc.exe')
   assert.equal(prevented, 2, 'a local file is refused too')
   assert.equal(control.openedExternal.length, 2, 'and never handed to the OS')
+})
+
+test('the link guard follows the Host to its new address, and logs a browser that refuses to open', async (t) => {
+  control.openedExternal.length = 0
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  const contents = win.webContents
+
+  // The Host restarts on another port: the same window is pointed at the new origin.
+  const movedOrigin = 'http://127.0.0.1:10'
+  await pet.show(movedOrigin)
+  assert.equal(control.windows.length, 1, 'the window is reused, not rebuilt')
+  assert.equal(contents.getURL(), `${movedOrigin}/dsh-desktop-companion/pet-window`)
+
+  let prevented = 0
+  const event = { preventDefault() { prevented += 1 } }
+  contents.emit('will-navigate', event, `${movedOrigin}/dsh-desktop-companion/pet-window`)
+  assert.equal(prevented, 0, 'the guard follows the new origin instead of pinning the old one')
+  contents.emit('will-navigate', event, `${ORIGIN}/dsh-desktop-companion/pet-window`)
+  assert.equal(prevented, 1, 'the address the window has left is no longer "own"')
+
+  // A browser that cannot be started must not become a silent unhandled rejection.
+  // writeError() goes to stderr, so watch that stream rather than console.
+  const errors = []
+  const original = process.stderr.write
+  process.stderr.write = (chunk) => { errors.push(String(chunk)); return true }
+  try {
+    control.openExternalOutcome = 'reject'
+    contents.windowOpenHandler({ url: 'https://example.com/cannot-open' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+  } finally {
+    control.openExternalOutcome = 'resolve'
+    process.stderr.write = original
+  }
+  assert.equal(errors.some(line => line.includes('cannot open')), true, 'the rejection is logged, not swallowed')
 })

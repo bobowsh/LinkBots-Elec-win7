@@ -59,17 +59,25 @@ const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
  * Exported so a test can drive it with a stand-in for `webContents`.
  */
 export function guardPetWindowLinks(webContents, origin, openExternal) {
+  // `origin` may be a getter: the window is reused when the Host moves, and the
+  // guard then has to compare against the new address rather than the old one.
+  const originOf = typeof origin === 'function' ? origin : () => origin
   const openInBrowser = (url) => {
     if (!URL.canParse(url)) return
     if (!/^https?:$/u.test(new URL(url).protocol)) return
     try {
-      openExternal(url)
+      const opening = openExternal(url)
+      // shell.openExternal answers with a Promise: a rejection must be logged too,
+      // or it becomes an unhandled rejection nobody sees.
+      if (opening !== null && typeof opening === 'object' && typeof opening.catch === 'function') {
+        opening.catch((error) => { writeError(error) })
+      }
     } catch (error) {
       writeError(error)
     }
   }
   webContents.on('will-navigate', (event, url) => {
-    if (URL.canParse(url) && new URL(url).origin === origin) return
+    if (URL.canParse(url) && new URL(url).origin === originOf()) return
     event.preventDefault()
     openInBrowser(url)
   })
@@ -168,7 +176,7 @@ export class CompanionWindow {
     this.#attempt += 1
     // A quick answer may contain links: they open in the user's browser, and the
     // pet page never gets a window of its own (it would inherit the preload).
-    guardPetWindowLinks(win.webContents, origin, (target) => { void shell.openExternal(target) })
+    guardPetWindowLinks(win.webContents, () => this.#origin, (target) => shell.openExternal(target))
     // Above ordinary windows even when another app goes full screen.
     win.setAlwaysOnTop(true, 'floating')
     win.setVisibleOnAllWorkspaces(true)
