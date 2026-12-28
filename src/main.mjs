@@ -307,8 +307,20 @@ function trayMenuTemplate(state) {
   })
 }
 
-/** A double click brings back everything that is away, not one of the two. */
+/**
+ * A double click brings back everything that is away, not one of the two.
+ *
+ * Windows delivers a `click` for each half of a double click before the `double-click`, so both
+ * handlers fire in a burst. Coming back twice is harmless but the tray wake would be sent two or
+ * three times; the first answer is the one that counts.
+ */
+const RESTORE_DEBOUNCE_MS = 400
+let lastRestoreAt = 0
+
 function restoreFromTray() {
+  const now = Date.now()
+  if (now - lastRestoreAt < RESTORE_DEBOUNCE_MS) return
+  lastRestoreAt = now
   const plan = restoreOnDoubleClick(shellTrayState())
   if (plan.main) focusMainWindow()
   if (plan.pet) companion?.wakeFromTray()
@@ -551,8 +563,12 @@ if (!gotSingleInstanceLock && userDataWritable()) {
       positionFile: join(app.getPath('userData'), 'companion-window.json'),
     })
     companion.onOpenMain(() => { focusMainWindow() })
-    // Quiet mode owns the tray icon: the page says when it starts and ends.
-    companion.onSnoozedChange(() => { refreshTray() })
+    // Quiet mode owns the tray icon: the page says when it starts and ends. The answer says
+    // whether the icon exists, because a pet hidden without one would have no way back.
+    companion.onSnoozedChange(() => {
+      refreshTray()
+      return tray !== undefined
+    })
 
     mainWindow = createWindow()
     // Closing the DSH window closes the pet with it: this shell is one app, not a tray resident.

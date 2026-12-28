@@ -558,3 +558,48 @@ test('a page that loads again after a Host restart does not reappear while it is
   assert.equal(win.isVisible(), false, 'the window is reused, and stays off the desktop')
   assert.equal(pet.isSnoozed, true)
 })
+
+test('a shell that cannot build the tray leaves the pet window on screen', async (t) => {
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const win = control.windows[0]
+  const changes = []
+  // No icon, no hiding: the user would have no way back to a pet that is nowhere.
+  pet.onSnoozedChange(() => {
+    changes.push(pet.isSnoozed)
+    return false
+  })
+  control.onHandlers.get('companion:set-snoozed')({ sender: win.webContents }, true)
+  assert.equal(pet.isSnoozed, true)
+  assert.equal(win.isVisible(), true, 'the window stays where the person can still see it')
+  assert.deepEqual(changes, [true], 'and the shell was still told, so it can try the icon')
+})
+
+test('a load that belonged to a replaced window does not end quiet mode', async (t) => {
+  const pet = newPet(t)
+  await pet.show(ORIGIN)
+  const first = control.windows[0]
+  pet.onSnoozedChange(() => {})
+  control.onHandlers.get('companion:set-snoozed')({ sender: first.webContents }, true)
+  assert.equal(pet.isSnoozed, true)
+
+  let rejectLoad
+  control.loadBehaviour = () => () => new Promise((_resolve, reject) => { rejectLoad = reject })
+  // Pointing the live window at a new address is what makes it load again, as a Host restart does.
+  const pending = pet.show('http://127.0.0.1:10')
+
+  // A Host restart drops the window while its page is still loading, and the pet is built anew.
+  pet.destroy()
+  control.loadBehaviour = null
+  await pet.show(ORIGIN)
+  const second = control.windows.at(-1)
+  assert.equal(control.windows.length, 2)
+  assert.equal(second.isVisible(), false, 'the new window is quiet too')
+
+  // The old load fails after its window is gone: that says nothing about the window there is now.
+  rejectLoad(new Error('ERR_ABORTED'))
+  await pending
+  assert.equal(pet.isSnoozed, true, 'quiet mode survives the stale failure')
+  assert.equal(second.isDestroyed(), false, 'and the window the shell owns is untouched')
+  assert.equal(second.isVisible(), false, 'it stays hidden while quiet mode lasts')
+})

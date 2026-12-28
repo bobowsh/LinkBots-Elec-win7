@@ -15,15 +15,17 @@ export const TRAY_BALLOON = {
 /**
  * The question the DSH window's close button asks.
  *
- * `defaultId` and `cancelId` are the tray choice: pressing Enter or Escape must not quit the
- * app. `noLink` keeps Windows from drawing the buttons as command links. There is no
- * "remember my choice" checkbox on purpose: every close asks.
+ * Three buttons, because a dismissed box answers with `cancelId` and that answer has to mean
+ * "stay" (issue #28, A1): with two buttons Escape would land on one of them — quit, or the trip
+ * to the tray. `defaultId` is the tray choice so Enter never quits; `noLink` keeps Windows from
+ * drawing the buttons as command links. There is no "remember my choice" checkbox on purpose:
+ * every close asks.
  */
 export const CLOSE_PROMPT = {
   type: 'question',
-  buttons: ['退出程序', '最小化到托盘'],
+  buttons: ['退出程序', '最小化到托盘', '取消'],
   defaultId: 1,
-  cancelId: 1,
+  cancelId: 2,
   noLink: true,
   title: 'LinkBots',
   message: '要退出 LinkBots，还是最小化到托盘继续在后台运行？',
@@ -31,7 +33,7 @@ export const CLOSE_PROMPT = {
 }
 
 /** Button indexes of CLOSE_PROMPT, so the caller names a choice instead of a number. */
-export const CLOSE_PROMPT_CHOICES = { quit: 0, tray: 1 }
+export const CLOSE_PROMPT_CHOICES = { quit: 0, tray: 1, cancel: 2 }
 
 /** Which windows are currently off the desktop. */
 export function trayState({ mainHidden, petSnoozed }) {
@@ -51,8 +53,8 @@ export function restoreOnDoubleClick(state) {
 
 /** What the close prompt's answer means. A dismissed box cancels: the window stays. */
 export function closePromptAction(response) {
-  if (response === CLOSE_PROMPT_CHOICES.tray) return 'tray'
   if (response === CLOSE_PROMPT_CHOICES.quit) return 'quit'
+  if (response === CLOSE_PROMPT_CHOICES.tray) return 'tray'
   return 'cancel'
 }
 

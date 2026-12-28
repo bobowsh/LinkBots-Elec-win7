@@ -394,7 +394,11 @@ test('the shell asks before closing and can keep running in the tray', () => {
   assert.match(main, /tray\.displayBalloon\(/u, 'the first trip to the tray says where the program went')
   assert.match(main, /if \(!balloonShown\)/u, 'and only the first one does')
   assert.match(main, /const plan = restoreOnDoubleClick\(shellTrayState\(\)\)/u)
-  assert.match(main, /companion\.onSnoozedChange\(\(\) => \{ refreshTray\(\) \}\)/u)
+  // One restore per burst: Windows sends a click for each half of a double click.
+  assert.match(main, /const RESTORE_DEBOUNCE_MS = 400/u)
+  assert.match(main, /if \(now - lastRestoreAt < RESTORE_DEBOUNCE_MS\) return/u)
+  // The page's quiet mode is answered with whether the icon could be built: no icon, no hiding.
+  assert.match(main, /onSnoozedChange\(\(\) => \{\s*\n\s*refreshTray\(\)\s*\n\s*return tray !== undefined/u)
 
   // A hidden window is invisible to focus() alone, so a second start has to show it.
   assert.match(main, /if \(!mainWindow\.isVisible\(\)\) mainWindow\.show\(\)/u)

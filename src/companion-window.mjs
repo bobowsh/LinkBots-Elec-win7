@@ -163,10 +163,16 @@ export class CompanionWindow {
     return this.#snoozed
   }
 
-  /** Told whenever quiet mode starts or stops, so the shell can show or drop the tray icon. */
+  /**
+   * Told whenever quiet mode starts or stops, so the shell can show or drop the tray icon.
+   *
+   * The answer says whether the icon is there: returning `false` keeps the pet window on screen
+   * when it cannot be reached back from the notification area.
+   */
   onSnoozedChange(handler) {
     this.#onSnoozedChange = handler
   }
+
   /**
    * Show the pet window at the Host origin. Safe to call again after a Host
    * restart: an existing window is pointed at the new address.
@@ -260,7 +266,11 @@ export class CompanionWindow {
       this.#stopSettle()
     }
     if (!win.isDestroyed()) win.destroy()
-    if (!owned || this.#origin === undefined) {
+    // A load that belonged to a window the shell has already replaced says nothing about the
+    // window it has now: dropping quiet mode here would take the tray icon away while the pet
+    // stays hidden behind it, with no page left that would report the state again.
+    if (!owned) return
+    if (this.#origin === undefined) {
       this.#dropSnooze()
       return
     }
@@ -327,16 +337,18 @@ export class CompanionWindow {
     this.#stopWakeFallback()
     this.#snoozed = next
     const win = this.window
-    if (win !== null) {
-      if (next) {
-        this.hide()
-      } else {
-        win.showInactive()
-        this.#trackCursor()
-        this.#settle(win)
-      }
+    // The shell answers with whether the tray icon exists. Hiding the pet without one would leave
+    // the user no way back, so it stays where it is (drawing nothing, as quiet mode always did)
+    // instead of disappearing into an icon that is not there.
+    const shellCanTakeIt = this.#onSnoozedChange() !== false
+    if (win === null || win.isDestroyed()) return
+    if (next) {
+      if (shellCanTakeIt) this.hide()
+      return
     }
-    this.#onSnoozedChange()
+    win.showInactive()
+    this.#trackCursor()
+    this.#settle(win)
   }
 
   /**

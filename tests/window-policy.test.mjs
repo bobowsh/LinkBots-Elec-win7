@@ -42,16 +42,22 @@ test('a double click brings back everything that is away, not one of the two', (
 })
 
 test('the close question offers a quit and a trip to the tray, and never remembers the answer', () => {
-  assert.deepEqual(CLOSE_PROMPT.buttons, ['退出程序', '最小化到托盘'])
+  assert.deepEqual(CLOSE_PROMPT.buttons, ['退出程序', '最小化到托盘', '取消'])
   assert.equal(CLOSE_PROMPT.type, 'question')
-  // Enter must not quit, and Escape must not quit: both land on the tray choice.
+  // Enter must not quit: it lands on the tray choice.
   assert.equal(CLOSE_PROMPT.defaultId, CLOSE_PROMPT_CHOICES.tray)
-  assert.equal(CLOSE_PROMPT.cancelId, CLOSE_PROMPT_CHOICES.tray)
+  // Escape and the box's own close button must leave the window alone, so the cancel answer
+  // cannot be either of the two real choices (issue #28, A1).
+  assert.equal(CLOSE_PROMPT.cancelId, CLOSE_PROMPT_CHOICES.cancel)
+  assert.notEqual(CLOSE_PROMPT.cancelId, CLOSE_PROMPT_CHOICES.quit)
+  assert.notEqual(CLOSE_PROMPT.cancelId, CLOSE_PROMPT_CHOICES.tray)
+  assert.equal(CLOSE_PROMPT.buttons[CLOSE_PROMPT.cancelId], '取消')
   assert.equal(CLOSE_PROMPT.noLink, true, 'Windows draws command links otherwise')
   assert.equal('checkboxLabel' in CLOSE_PROMPT, false, 'the person asked to be asked every time')
 
   assert.equal(closePromptAction(CLOSE_PROMPT_CHOICES.quit), 'quit')
   assert.equal(closePromptAction(CLOSE_PROMPT_CHOICES.tray), 'tray')
+  assert.equal(closePromptAction(CLOSE_PROMPT_CHOICES.cancel), 'cancel', 'a dismissed box keeps the window')
   // Dismissed (the box's own close button, or an answer Electron does not produce) keeps the window.
   assert.equal(closePromptAction(-1), 'cancel')
   assert.equal(closePromptAction(undefined), 'cancel')
